@@ -1,0 +1,129 @@
+# Tier-1 deterministic rules. A match costs zero tokens: the semantic router is
+# never consulted. First match wins. targetDir is relative to the sandbox root
+# and must never contain `..` or an absolute path.
+#
+# Keep this file deliberately small. A rule belongs here only when metadata is
+# enough to decide the destination:
+#   * a single-purpose container format (installer package, subtitle, font,
+#     disc image), or
+#   * an extension + filename combination that names the role
+#     (setup/installer/x64, portable/绿色版).
+#
+# High-ambiguity formats MUST NOT be listed here: .pdf, .doc/.docx/.xls/.xlsx/
+# .ppt/.pptx, .csv, .txt/.md, .zip/.7z/.rar/.tar/.gz, images, audio/video and
+# source code. "invoice.pdf", "resume.docx" and "20261207_193022.png" need
+# content-aware routing, so they fall through to Tier-2 (extractor + pi).
+#
+# namePattern and excludeNamePatterns are JavaScript regexes compiled with the
+# `i` flag. excludeNamePatterns vetoes a rule and sends the file to Tier-2 even
+# when the extension/name parts match; it is for generic or auto-generated
+# names that carry no semantic signal.
+#
+# sourceIds scopes a rule to one or more configured source ids (for example a
+# WeChat L2 cache). minSizeBytes/maxSizeBytes narrow by size. renameTemplate
+# produces a deterministic name; supported tokens are {name}/{stem}, {ext},
+# {date}, {year}, {month}, {day} and {category}. Example:
+#   action:
+#     targetDir: Workspace/Finance
+#     renameTemplate: '{date}_{name}'
+#
+# Test proposals with `pifv rules test`; merge them atomically with
+# `pifv rules promote`. A running watcher hot-reloads rules.yaml by mtime.
+
+rules:
+  - id: windows-installer-packages
+    description: Windows installer packages
+    match:
+      extensions: [.msi, .msix, .msixbundle, .appx, .appxbundle]
+    action:
+      category: Software/Installers
+      targetDir: Workspace/Software/Installers
+      confidence: 1.0
+
+  - id: macos-installer-packages
+    description: macOS installer packages and disk images
+    match:
+      extensions: [.dmg, .pkg]
+    action:
+      category: Software/Installers
+      targetDir: Workspace/Software/Installers
+      confidence: 1.0
+
+  - id: linux-installer-packages
+    description: Linux distribution packages
+    match:
+      extensions: [.deb, .rpm]
+    action:
+      category: Software/Installers
+      targetDir: Workspace/Software/Installers
+      confidence: 1.0
+
+  - id: named-windows-installers
+    description: Executables whose name marks them as installers or 64-bit builds
+    match:
+      extensions: [.exe]
+      namePattern: '(setup|installer|install[-_. ]|[-_.]x64|x64|win64|amd64|arm64)'
+      excludeNamePatterns:
+        - '未命名'
+        - 'unnamed'
+        - 'document'
+        - 'archive'
+        - '新建'
+        - '^\d{8}_\d{6}'
+    action:
+      category: Software/Installers
+      targetDir: Workspace/Software/Installers
+      confidence: 0.95
+
+  - id: named-portable-apps
+    description: Executables whose name marks them as portable builds
+    match:
+      extensions: [.exe]
+      namePattern: '(portable|green|绿色版)'
+      excludeNamePatterns:
+        - '未命名'
+        - 'unnamed'
+        - 'document'
+        - 'archive'
+        - '新建'
+        - '^\d{8}_\d{6}'
+    action:
+      category: Software/Portable
+      targetDir: Workspace/Software/Portable
+      confidence: 0.95
+
+  - id: appimage-portable
+    description: Single-file AppImage applications
+    match:
+      extensions: [.appimage]
+    action:
+      category: Software/Portable
+      targetDir: Workspace/Software/Portable
+      confidence: 1.0
+
+  - id: disc-images
+    description: ISO disc images
+    match:
+      extensions: [.iso]
+    action:
+      category: Archives
+      targetDir: Workspace/Archives
+      confidence: 1.0
+
+  - id: subtitles
+    description: Subtitle tracks
+    match:
+      extensions: [.srt, .ass, .ssa, .vtt, .sub, .sbv, .idx, .sup]
+    action:
+      category: Media/Subtitles
+      targetDir: Workspace/Media/Subtitles
+      confidence: 1.0
+
+  - id: fonts
+    description: Font files
+    match:
+      extensions: [.ttf, .otf, .ttc, .woff, .woff2, .eot, .fon, .fnt]
+    action:
+      category: Design/Fonts
+      targetDir: Workspace/Design/Fonts
+      confidence: 1.0

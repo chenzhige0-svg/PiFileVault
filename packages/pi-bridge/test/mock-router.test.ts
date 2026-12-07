@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+
+import type { RouterInput } from "../src/index.js";
+import { MockRouter } from "../src/index.js";
+
+function input(overrides: Partial<RouterInput["profile"]> = {}): RouterInput {
+  return {
+    profile: {
+      path: "D:\\PiFileVault\\_Inbox_Test\\payload.zip",
+      name: "payload.zip",
+      ext: ".zip",
+      mime: "application/zip",
+      size: 2048,
+      sha256: "c".repeat(64),
+      textPreview: "",
+      metadata: {},
+      warnings: [],
+      ...overrides,
+    },
+    taxonomy: "Test taxonomy",
+    existingDirs: [{ path: "Workspace", fileCount: 0, sampleFiles: [] }],
+  };
+}
+
+describe("MockRouter metadata evidence", () => {
+  it("routes a code project archive to Code instead of Archives", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        metadata: {
+          archive: "zip",
+          entries: ["package.json", "src/index.ts", "README.md"],
+        },
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Code");
+    expect(plan.confidence).toBeGreaterThanOrEqual(0.8);
+  });
+
+  it("finds invoice keywords inside archive entry names", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        metadata: { archive: "zip", entries: ["2026-11-发票.pdf", "报销明细.xlsx"] },
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Finance");
+  });
+
+  it("keeps a plain image in Media/Images", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "photo.png",
+        ext: ".png",
+        mime: "image/png",
+        metadata: { imageWidth: 100, imageHeight: 100 },
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Media/Images");
+  });
+
+  it("reuses a positive correction when a meaningful filename token matches", async () => {
+    const plan = await new MockRouter().classify({
+      ...input({ name: "invoice-2026.pdf", ext: ".pdf", mime: "application/pdf" }),
+      feedback: [
+        {
+          createdAt: 1,
+          kind: "manual_move",
+          fileName: "invoice-2025.pdf",
+          fileExt: ".pdf",
+          mime: "application/pdf",
+          correctedDir: "Workspace/Finance",
+          category: "Finance",
+          reason: "invoices belong in Finance",
+        },
+      ],
+    });
+    expect(plan.targetDir).toBe("Workspace/Finance");
+    expect(plan.reasons.join(" ")).toContain("correction");
+  });
+
+  it("treats undo as a negative signal, not a destination", async () => {
+    const plan = await new MockRouter().classify({
+      ...input({ name: "report-2026.pdf", ext: ".pdf", mime: "application/pdf" }),
+      feedback: [
+        {
+          createdAt: 1,
+          kind: "undo",
+          fileName: "report-2025.pdf",
+          fileExt: ".pdf",
+          mime: "application/pdf",
+          predictedDir: "Workspace/Finance",
+          correctedDir: "_Inbox_Test",
+          reason: "wrong folder",
+        },
+      ],
+    });
+    expect(plan.targetDir).toBe("Workspace/Documents/PDF");
+  });
+});

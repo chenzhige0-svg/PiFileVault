@@ -1,0 +1,55 @@
+# Sources are explicit allow-lists. Nothing outside an enabled source root is
+# ever watched or picked up by `process` through the source policy.
+#
+# Real third-party software directories (WeChat / QQ / cloud-drive caches) are
+# NOT enabled by default and must never be added by the automated tests.
+
+sources:
+  # L1: local test inbox. This lives inside the sandbox, so it is safe to run.
+  - id: l1-test-inbox
+    kind: l1
+    enabled: true
+    adapter: generic-download
+    root: 'D:\PiFileVault\_Inbox_Test'
+    strategy: move
+    # L1 only watches top-level files. Recursively moving files out of an
+    # extracted project/green-software folder would dismantle it one file at a
+    # time; directory-level transactions are a later phase.
+    maxDepth: 0
+    ignoreExtensions:
+      - .crdownload
+      - .part
+      - .tmp
+      - .download
+      - .partial
+      - .filepart
+      - .opdownload
+    ignoreNamePatterns:
+      - '^~\\$'
+      - '^\\.DS_Store$'
+      - '^Thumbs\\.db$'
+      - '^desktop\\.ini$'
+
+  # L2: WeChat-shaped fixture directory. Disabled on purpose. To try it against
+  # a real installation, point root at a *copy* of the cache and keep strategy
+  # at `copy` or `index-only`; L2 sources reject `move` at config load time.
+  - id: l2-wechat-demo
+    kind: l2
+    enabled: false
+    adapter: wechat-stub
+    root: 'D:\PiFileVault\_Fixtures\wechat'
+    strategy: copy
+    maxDepth: 3
+    ignoreExtensions:
+      - .db
+      - .db-shm
+      - .db-wal
+      - .ini
+      - .tmp
+      - .dat
+    ignoreNamePatterns:
+      - '^thumb'
+      - '^avatar'
+      - '^emoji'
+      - '^~\\$'
+      - '^\\.'

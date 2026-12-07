@@ -1,0 +1,127 @@
+# PiFileVault agent configuration.
+# Paths may be absolute, or relative to the repository root.
+# The default sandbox is intentionally isolated from real user folders.
+
+sandbox:
+  root: 'D:\PiFileVault'
+  # Every destination written by fs-guard must live under one of these roots.
+  allowedRoots:
+    - 'D:\PiFileVault'
+  workspaceDir: Workspace
+  reviewDir: _Review
+  trashDir: _Trash
+
+# Global dry-run switch. CLI --dry-run also works and takes precedence.
+dryRun: false
+
+# Below this confidence the pipeline redirects the file to _Review instead of
+# trusting the semantic router's target.
+confidenceThreshold: 0.7
+
+# Directory growth governance for Tier-2 semantic routes. Existing directories
+# use confidenceThreshold. New directories are much more restricted.
+directoryGovernance:
+  enabled: true
+  # Depth counts Workspace itself. 3 means Workspace/<TopLevel>/<Name> is the
+  # deepest allowed path.
+  maxDepth: 3
+  # Required only when requireConfirmationForNewDirs is false.
+  newDirConfidenceThreshold: 0.9
+  # Safest default: park the file in _Review with suggestedDir recorded. The
+  # user confirms once via `review approve <txId>`, which creates the directory.
+  requireConfirmationForNewDirs: true
+  # New directories may only be created as Workspace/<allowed top-level>/<Name>.
+  topLevelAllowlist:
+    - Documents
+    - Media
+    - Archives
+    - Software
+    - Design
+    - Code
+    - Finance
+    - Career
+    - Personal
+
+watcher:
+  # A file must keep the same size + mtime for this long before it is handled.
+  stabilityMs: 1500
+  pollIntervalMs: 250
+  # Stall timeout, not a deadline: it resets while the file keeps changing.
+  stabilityTimeoutMs: 60000
+  # At most this many files are processed at once. The pi runtime host keeps
+  # that many concurrent classifications (each with its own in-memory session)
+  # and queues the rest; keep this equal to router.pi.concurrency.
+  concurrency: 2
+  ignoreExtensions:
+    - .crdownload
+    - .part
+    - .tmp
+    - .download
+    - .partial
+    - .filepart
+    - .opdownload
+
+database:
+  # auto -> try better-sqlite3, then fall back to node:sqlite.
+  path: data/ledger.db
+  driver: auto
+
+extraction:
+  enabled: true
+  command: uv
+  pythonCommand: python
+  projectDir: workers/extractor
+  timeoutMs: 20000
+  maxPreviewChars: 2000
+
+router:
+  # mock keeps offline development free and deterministic. Pass --router pi to
+  # use the real pi SDK router.
+  mode: mock
+  pi:
+    command: pi
+    args: []
+    # provider/model are optional; omit them to use pi's configured default.
+    # provider: anthropic
+    # model: claude-sonnet-4-5
+    timeoutMs: 180000
+    # The SDK host always starts a fresh in-memory session per file, so the
+    # model runtime stays warm while transcripts and tool roots stay isolated.
+    # At most this many classifications run at once; a pathological file blocks
+    # one slot, not the whole queue.
+    concurrency: 2
+    # Kept for the legacy RPC transport: cap the running prompt when other
+    # files are queued, so one bad file cannot hold that FIFO for 180 seconds.
+    contendedTimeoutMs: 60000
+    # Kept for the legacy RPC transport: clear its conversation between files.
+    # Without this, 20-50 files accumulate context and bleed semantics.
+    resetSessionPerFile: true
+    # Read-only exploration tools (list dirs, read text, inspect one ZIP)
+    # plus the structured pifv_submit_plan exit. They are confined to the
+    # sandbox root, enabled source roots, and the source file's directory.
+    tools: true
+    # Soft cap on read-only probes per file. The submit call is not counted.
+    # At the cap the router steers the model to submit; the run only aborts at
+    # hardMaxToolCalls (default: maxToolCalls + 4).
+    maxToolCalls: 10
+    # Absolute ceiling when the model ignores the steer message.
+    hardMaxToolCalls: 14
+    # Prompt-size guardrails. Large directory maps and metadata are ranked and
+    # truncated instead of being resent in full for every file.
+    promptBudget:
+      maxPreviewChars: 2000
+      maxMetadataChars: 2500
+      maxDirectoryEntries: 80
+      maxDirectoryChars: 8000
+      maxDirectorySampleEntries: 20
+      maxTaxonomyChars: 4000
+      maxPromptChars: 22000
+    # Attach image/scanned-PDF thumbnails for vision-capable models.
+    images: true
+
+learning:
+  # Recorded corrections feed Tier-2 as few-shot memory. Repeated positive
+  # corrections become inert proposals in config/rules.proposed.yaml.
+  enabled: true
+  feedbackRecallLimit: 5
+  promotionThreshold: 2

@@ -1,0 +1,2 @@
+# Runtime data directory. SQLite ledger lives here by default.
+# This file keeps the directory in git while ignoring its contents.

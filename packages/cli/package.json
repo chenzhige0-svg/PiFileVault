@@ -1,0 +1,25 @@
+{
+  "name": "@pifv/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Command line interface for PiFileVault",
+  "bin": {
+    "pifv": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@pifv/fs-guard": "workspace:*",
+    "@pifv/pi-bridge": "workspace:*",
+    "@pifv/pipeline": "workspace:*",
+    "@pifv/shared": "workspace:*",
+    "@pifv/watcher": "workspace:*",
+    "commander": "^15.1.0"
+  }
+}

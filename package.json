@@ -1,0 +1,31 @@
+{
+  "name": "pi-file-vault",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Layered local file-management agent built on top of pi",
+  "packageManager": "pnpm@12.14.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "cli": "node packages/cli/dist/index.js",
+    "dev:cli": "tsx packages/cli/src/index.ts",
+    "init-sandbox": "pnpm cli init-sandbox",
+    "status": "pnpm cli status",
+    "copilot": "pnpm cli copilot"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "eslint": "9.39.5",
+    "tsx": "^4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

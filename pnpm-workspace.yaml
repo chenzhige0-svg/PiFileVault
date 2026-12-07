@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+  - "extensions/*"
+
+# better-sqlite3 ships prebuilt binaries. Allowing its install script keeps the
+# native driver fast; fs-guard still falls back to node:sqlite if the binary
+# cannot be loaded.
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+  protobufjs: true

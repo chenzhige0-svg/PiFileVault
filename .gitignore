@@ -1,0 +1,30 @@
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+.vitest/
+
+# Runtime state. Keep the directory itself in git.
+data/*
+!data/.gitkeep
+
+# Local configuration overrides and secrets
+.env
+.env.*
+!.env.example
+
+# Python sidecar
+workers/extractor/.venv/
+workers/extractor/__pycache__/
+**/__pycache__/
+*.py[cod]
+.uv/
+.pytest_cache/
+.ruff_cache/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
