@@ -183,6 +183,57 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     id: z.string().min(1),
+    type: z.literal("cache.audited"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      sources: z.number().int().min(0),
+      files: z.number().int().min(0),
+      bytes: z.number().int().min(0),
+      candidates: z.number().int().min(0),
+      candidateBytes: z.number().int().min(0),
+      truncated: z.boolean(),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
+    type: z.literal("cache.staged"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      dryRun: z.boolean(),
+      sourceIds: z.array(z.string().min(1)),
+      files: z.number().int().min(0),
+      bytes: z.number().int().min(0),
+      txId: z.string().min(1).optional(),
+      observationDir: z.string().min(1).optional(),
+      releaseAfter: z.number().int().min(0).optional(),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
+    type: z.literal("cache.released"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      txId: z.string().min(1),
+      files: z.number().int().min(0),
+      bytes: z.number().int().min(0),
+      observationDir: z.string().min(1),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
+    type: z.literal("cache.quarantined"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      txId: z.string().min(1),
+      dryRun: z.boolean(),
+      sourceId: z.string().min(1).optional(),
+      trashPath: z.string().min(1).nullable(),
+      hash: z.string().regex(/^[a-f0-9]{64}$/),
+      releaseAfter: z.number().int().min(0),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
     type: z.literal("sandbox.reconciled"),
     timestamp: z.number().int().min(0),
     payload: z.object({
@@ -215,6 +266,40 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
       total: z.number().int().min(0),
       currentFile: z.string().optional(),
       error: z.string().optional(),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
+    type: z.literal("cache.alert"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      generatedAt: z.number().int().min(0),
+      checkedSources: z.number().int().min(0),
+      alerts: z.array(
+        z.object({
+          kind: z.enum(["bloat", "release-due", "release-soon"]),
+          message: z.string(),
+          sourceId: z.string().optional(),
+          txId: z.string().optional(),
+          files: z.number().int().min(0).optional(),
+          bytes: z.number().int().min(0).optional(),
+          overByBytes: z.number().int().min(0).optional(),
+          releaseAfter: z.number().int().min(0).optional(),
+        }),
+      ),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
+    type: z.literal("lifecycle.swept"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      dryRun: z.boolean(),
+      archived: z.number().int().min(0),
+      observed: z.number().int().min(0),
+      skipped: z.number().int().min(0),
+      failed: z.number().int().min(0),
+      truncated: z.boolean(),
     }),
   }),
   z.object({

@@ -14,11 +14,14 @@ export async function describeEntry(
 ): Promise<SourceContext> {
   const classification = adapter.classifyEntry(filePath);
   const context = await adapter.extractContext(filePath);
+  const hookCompanions = adapter.companionFiles ? await adapter.companionFiles(filePath).catch(() => []) : [];
+  const companionFiles = [...new Set([...(context.companionFiles ?? []), ...hookCompanions])].slice(0, 8);
   // Lifecycle is an L2 cache concept; L1 inbox files use their policy directly.
   const lifecycle = adapter.kind === "l2" ? adapter.evaluateLifecycle(filePath, stat) : undefined;
   const hints = [...(context.hints ?? []), ...(lifecycle ? [`lifecycle:${lifecycle.state}`] : [])];
   return {
     ...context,
+    ...(companionFiles.length > 0 ? { companionFiles } : {}),
     entryClass: classification.kind,
     classificationReason: classification.reason,
     ...(lifecycle ? { lifecycle } : {}),

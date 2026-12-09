@@ -388,10 +388,9 @@ function contextTargetName(profile: {
     if (safe) parts.push(safe);
   } else {
     const subject = context.channelOrProject ?? context.software;
-    if (subject) {
-      const safe = safeNamePart(subject);
-      if (safe) parts.push(safe);
-    }
+    if (!subject) return undefined;
+    const safe = safeNamePart(subject);
+    if (safe) parts.push(safe);
     if (context.inferredDate) parts.push(context.inferredDate);
   }
   if (parts.length === 0) return undefined;

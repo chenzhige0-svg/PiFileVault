@@ -67,13 +67,18 @@ export class RuleMatcher {
     return this.matchList(this.rules, profile, fallbackStrategy, sourceId);
   }
 
-  /** Tier-1 deterministic metadata-only rules (no content extraction needed). */
+  /**
+   * Tier-1 deterministic metadata-only rules (no content extraction needed).
+   * `explicitSourceOnly` ignores global rules so cache/hot observation cannot be
+   * overridden unless a rule names this source in `match.sourceIds`.
+   */
   matchTier1(
     profile: FileProfile,
     fallbackStrategy: SourceStrategy,
     sourceId?: string,
+    options: { explicitSourceOnly?: boolean } = {},
   ): ActionPlan | undefined {
-    return this.matchList(this.tier1Rules, profile, fallbackStrategy, sourceId);
+    return this.matchList(this.tier1Rules, profile, fallbackStrategy, sourceId, options);
   }
 
   /** Tier-1.5 lightweight content/archive-manifest rules. */
@@ -90,9 +95,11 @@ export class RuleMatcher {
     profile: FileProfile,
     fallbackStrategy: SourceStrategy,
     sourceId: string | undefined,
+    options: { explicitSourceOnly?: boolean } = {},
   ): ActionPlan | undefined {
     for (const compiled of compiledRules) {
       const { rule, excludePatterns, excludeContentPatterns } = compiled;
+      if (options.explicitSourceOnly && !rule.match.sourceIds?.length) continue;
       if (excludePatterns.some((exclude) => exclude.test(profile.name))) continue;
       if (
         excludeContentPatterns.length > 0 &&
@@ -146,6 +153,18 @@ export class RuleMatcher {
     if (match.sourceIds?.length) {
       if (!sourceId || !match.sourceIds.includes(sourceId)) return false;
     }
+    if (match.sourceSoftware?.length) {
+      const software = profile.sourceContext?.software?.trim().toLowerCase();
+      if (!software || !match.sourceSoftware.some((entry) => entry.trim().toLowerCase() === software)) {
+        return false;
+      }
+    }
+    if (match.sourceProjects?.length) {
+      const project = profile.sourceContext?.channelOrProject?.trim().toLowerCase();
+      if (!project || !match.sourceProjects.some((entry) => entry.trim().toLowerCase() === project)) {
+        return false;
+      }
+    }
     if (pattern && !pattern.test(profile.name)) return false;
     if (match.minSizeBytes !== undefined && profile.size < match.minSizeBytes) return false;
     if (match.maxSizeBytes !== undefined && profile.size > match.maxSizeBytes) return false;
@@ -175,11 +194,23 @@ export class RuleMatcher {
     if (!template) return undefined;
     try {
       const mtimeMs = typeof profile.metadata.mtimeMs === "number" ? profile.metadata.mtimeMs : undefined;
+      const metadata = profile.sourceContext?.sidecarMetadata;
+      const title =
+        typeof metadata?.title === "string"
+          ? metadata.title
+          : typeof metadata?.displayTitle === "string"
+            ? metadata.displayTitle
+            : undefined;
       const rendered = renderRenameTemplate(template, {
         name: profile.name,
         ext: profile.ext,
         ...(mtimeMs !== undefined ? { mtimeMs } : {}),
         category: rule.action.category,
+        ...(profile.sourceContext?.software ? { software: profile.sourceContext.software } : {}),
+        ...(profile.sourceContext?.channelOrProject
+          ? { project: profile.sourceContext.channelOrProject }
+          : {}),
+        ...(title ? { title } : {}),
       });
       if (!rendered) return undefined;
       // Templates normally omit {ext}; the action plan should still carry a

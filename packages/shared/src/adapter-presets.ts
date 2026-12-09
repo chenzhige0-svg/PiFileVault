@@ -37,6 +37,54 @@ const PRESETS: Record<string, AdapterPreset> = {
     defaultRole: "asset",
     defaultMaxDepth: 6,
   },
+  dingtalk: {
+    defaultStrategy: "copy",
+    defaultRole: "mixed",
+    // <account>/File/YYYY-MM and DingTalk Files/<org>/<chat>.
+    defaultMaxDepth: 6,
+  },
+  feishu: {
+    defaultStrategy: "copy",
+    defaultRole: "mixed",
+    // <tenant>/<chat> plus attachments/YYYY-MM buckets.
+    defaultMaxDepth: 6,
+  },
+  lark: {
+    defaultStrategy: "copy",
+    defaultRole: "mixed",
+    defaultMaxDepth: 6,
+  },
+  qq: {
+    defaultStrategy: "copy",
+    defaultRole: "mixed",
+    // <qq>/FileRecv/YYYY-MM and nt_qq/nt_data/File/<group>.
+    defaultMaxDepth: 7,
+  },
+  reader: {
+    defaultStrategy: "index-only",
+    forcedStrategy: "index-only",
+    defaultRole: "asset",
+    // storage/<key>/attachment and feeds/<feed>/<article>.md.
+    defaultMaxDepth: 8,
+  },
+  rss: {
+    defaultStrategy: "index-only",
+    forcedStrategy: "index-only",
+    defaultRole: "asset",
+    defaultMaxDepth: 8,
+  },
+  readwise: {
+    defaultStrategy: "index-only",
+    forcedStrategy: "index-only",
+    defaultRole: "asset",
+    defaultMaxDepth: 8,
+  },
+  "zotero-reader": {
+    defaultStrategy: "index-only",
+    forcedStrategy: "index-only",
+    defaultRole: "asset",
+    defaultMaxDepth: 8,
+  },
   "knowledge-vault": {
     defaultStrategy: "index-only",
     forcedStrategy: "index-only",

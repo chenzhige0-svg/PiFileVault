@@ -1,16 +1,16 @@
-import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { toPosixPath, type SourceContext, type SourcePolicy } from "@pifv/shared";
 
-const MAX_SIDECAR_BYTES = 32_768;
-const MAX_SIDECAR_FILES = 3;
-const MAX_SIDECAR_KEYS = 40;
-const MAX_SIDECAR_ITEMS = 20;
-const MAX_STRING = 500;
-const MAX_CHANNEL = 160;
+import { readDirectoryRecords } from "./records.js";
+import { clampString, readOneSidecar, type SidecarResult } from "./sidecar-values.js";
 
-const SENSITIVE_KEY = /(?:token|secret|password|passwd|api[_-]?key|cookie|authorization|credential|session)/i;
+export { sanitizeSidecarValue } from "./sidecar-values.js";
+export { readDirectoryRecords } from "./records.js";
+
+const MAX_SIDECAR_FILES = 3;
+const MAX_COMPANION_FILES = 8;
+const MAX_CHANNEL = 160;
 
 const GENERIC_SEGMENTS = new Set([
   "file",
@@ -55,6 +55,13 @@ const GENERIC_SEGMENTS = new Set([
   "wechat files",
   "wechat",
   "qq",
+  "tencent files",
+  "dingtalk",
+  "dingtalk files",
+  "feishu",
+  "lark",
+  "钉钉",
+  "飞书",
   "project",
   "projects",
   "export",
@@ -81,87 +88,6 @@ const DATE_KEY =
 const FULL_DATE = /(?<!\d)(20\d{2})[-_.](\d{1,2})[-_.](\d{1,2})(?!\d)/;
 const COMPACT_DATE = /(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/;
 const MONTH_ONLY = /(?<!\d)(20\d{2})[-_.](\d{1,2})(?![\d])/;
-
-interface SidecarResult {
-  metadata: Record<string, unknown>;
-  files: string[];
-}
-
-function clampString(value: string, max = MAX_STRING): string {
-  const cleaned = value
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > max ? `${cleaned.slice(0, max - 3)}...` : cleaned;
-}
-
-/** Keeps sidecar data small and strips likely credentials before prompting. */
-export function sanitizeSidecarValue(value: unknown, depth = 0): unknown {
-  if (depth > 3 || value === null || value === undefined) return undefined;
-  if (typeof value === "string") return clampString(value);
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (Array.isArray(value)) {
-    return value
-      .slice(0, MAX_SIDECAR_ITEMS)
-      .map((entry) => sanitizeSidecarValue(entry, depth + 1))
-      .filter((entry) => entry !== undefined);
-  }
-  if (typeof value === "object") {
-    const result: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>).slice(0, MAX_SIDECAR_KEYS)) {
-      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-      if (SENSITIVE_KEY.test(key)) {
-        result[key] = "[redacted]";
-        continue;
-      }
-      const sanitized = sanitizeSidecarValue(entry, depth + 1);
-      if (sanitized !== undefined) result[key] = sanitized;
-    }
-    return result;
-  }
-  return undefined;
-}
-
-function parseKeyValue(text: string): Record<string, unknown> | undefined {
-  const result: Record<string, unknown> = {};
-  for (const line of text.split(/\r?\n/).slice(0, 80)) {
-    const match = /^\s*([^:=]{1,60}?)\s*[:=]\s*(.*)$/.exec(line);
-    if (!match) continue;
-    const key = match[1]?.trim();
-    const value = match[2]?.trim();
-    if (!key || value === undefined) continue;
-    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-    result[key] = value;
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
-
-async function readOneSidecar(
-  filePath: string,
-  sourcePath: string,
-): Promise<Record<string, unknown> | undefined> {
-  const key = process.platform === "win32" ? filePath.toLowerCase() : filePath;
-  const sourceKey = process.platform === "win32" ? sourcePath.toLowerCase() : sourcePath;
-  if (key === sourceKey) return undefined;
-  try {
-    const info = await stat(filePath);
-    if (!info.isFile() || info.size === 0 || info.size > MAX_SIDECAR_BYTES) return undefined;
-    const text = await readFile(filePath, "utf8");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return parseKeyValue(text);
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    const sanitized = sanitizeSidecarValue(parsed);
-    return sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
-      ? (sanitized as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Reads at most three name-adjacent `.json` / `.meta` sidecars with a hard byte
@@ -197,6 +123,12 @@ export async function readSidecarMetadata(filePath: string): Promise<SidecarResu
   return { metadata, files };
 }
 
+/**
+ * Reads bounded project/export records that describe a whole directory, such
+ * as Jianying's `draft_meta_info.json`, a generic `manifest.json`/`export.json`,
+ * or a Zotero `.bib`/`.ris` export. Name-adjacent sidecars still win on key
+ * collisions, and every value goes through the same sanitizer.
+ */
 function validDate(year: number, month: number, day: number): string | undefined {
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return undefined;
   if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
@@ -309,6 +241,14 @@ const ADAPTER_SOFTWARE: Record<string, string> = {
   wechat: "WeChat",
   "wechat-stub": "WeChat",
   "cloud-drive": "Cloud Drive",
+  dingtalk: "DingTalk",
+  feishu: "Feishu",
+  lark: "Feishu",
+  qq: "QQ",
+  reader: "Reader",
+  rss: "Reader",
+  readwise: "Readwise",
+  "zotero-reader": "Zotero",
   "knowledge-vault": "Knowledge Vault",
   "app-export": "App Export",
   "cache-store": "Cache Store",
@@ -316,6 +256,11 @@ const ADAPTER_SOFTWARE: Record<string, string> = {
 };
 
 const SOFTWARE_ROOT_HINTS: Array<{ pattern: RegExp; software: string }> = [
+  { pattern: /(?:^|[\\/])(?:dingtalk|钉钉)(?:[\\/]|\s|$)/i, software: "DingTalk" },
+  { pattern: /(?:^|[\\/])(?:feishu|lark|飞书)(?:[\\/]|\s|$)/i, software: "Feishu" },
+  { pattern: /(?:^|[\\/])(?:tencent files|qq)(?:[\\/]|\s|$)/i, software: "QQ" },
+  { pattern: /(?:^|[\\/])readwise(?:[\\/]|\s|$)/i, software: "Readwise" },
+  { pattern: /(?:^|[\\/])(?:freshrss|miniflux|inoreader|feedly|rss)(?:[\\/]|\s|$)/i, software: "RSS Reader" },
   { pattern: /(?:^|[\\/])baidu(?:netdisk|yun)|百度网盘/i, software: "Baidu Netdisk" },
   { pattern: /(?:^|[\\/])ali(?:yun)?drive|阿里云盘/i, software: "Aliyun Drive" },
   { pattern: /(?:^|[\\/])quark|夸克/i, software: "Quark Drive" },
@@ -413,12 +358,21 @@ export async function buildSourceContext(options: BuildSourceContextOptions): Pr
   const boundedRelativePath = relativePath.length > 1_000 ? `${relativePath.slice(0, 997)}...` : relativePath;
 
   const sidecar = await readSidecarMetadata(absolute);
+  const directoryRecords = await readDirectoryRecords(absolute);
+  const sidecarMetadata: Record<string, unknown> = {
+    ...directoryRecords.metadata,
+    ...sidecar.metadata,
+  };
+  const companionFiles = [...new Set([...sidecar.files, ...directoryRecords.files])].slice(
+    0,
+    MAX_COMPANION_FILES,
+  );
   const software = inferSoftware(policy);
   const pathDate = dateFromText(relativePath);
-  const metadataDate = dateFromMetadata(sidecar.metadata);
+  const metadataDate = dateFromMetadata(sidecarMetadata);
   const inferredDate = metadataDate ?? pathDate.date;
   const month = pathDate.month;
-  const sidecarChannel = metadataString(sidecar.metadata, [
+  const sidecarChannel = metadataString(sidecarMetadata, [
     "channel",
     "channelOrProject",
     "conversation",
@@ -442,6 +396,8 @@ export async function buildSourceContext(options: BuildSourceContextOptions): Pr
   if (sidecarChannel) hints.push("channel-source:sidecar");
   else if (channelOrProject) hints.push("channel-source:path");
   if (sidecar.files.length > 0) hints.push(`sidecar:${sidecar.files.length}`);
+  if (companionFiles.length > 0) hints.push(`companion:${companionFiles.length}`);
+  if (directoryRecords.files.length > 0) hints.push(`directory-record:${directoryRecords.files.length}`);
   if (relativeDir && relativeDir !== ".") hints.push("nested-source-path");
 
   return {
@@ -449,7 +405,8 @@ export async function buildSourceContext(options: BuildSourceContextOptions): Pr
     ...(boundedRelativePath ? { relativePath: boundedRelativePath } : {}),
     ...(inferredDate ? { inferredDate } : {}),
     ...(channelOrProject ? { channelOrProject } : {}),
-    ...(Object.keys(sidecar.metadata).length > 0 ? { sidecarMetadata: sidecar.metadata } : {}),
+    ...(Object.keys(sidecarMetadata).length > 0 ? { sidecarMetadata } : {}),
+    ...(companionFiles.length > 0 ? { companionFiles } : {}),
     ...(hints.length > 0 ? { hints: hints.slice(0, 16) } : {}),
     ...(entryClass ? { entryClass } : {}),
     ...(classificationReason ? { classificationReason: clampString(classificationReason, 240) } : {}),

@@ -1,7 +1,13 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
-import type { LoadedConfig, RulesFile, SourcePolicy, SourceStrategy } from "@pifv/shared";
+import {
+  DEFAULT_CACHE_STAGING_SUBTYPES,
+  type LoadedConfig,
+  type RulesFile,
+  type SourcePolicy,
+  type SourceStrategy,
+} from "@pifv/shared";
 import { FileExecutor, Ledger, initSandbox } from "@pifv/fs-guard";
 import { ExtractorClient, FilePipeline, LearningService, ReviewService } from "@pifv/pipeline";
 import { MockRouter, type SemanticRouter } from "@pifv/pi-bridge";
@@ -72,9 +78,9 @@ export async function createTestEnvironment(
     strategy: options.strategy ?? "move",
     role: options.kind === "l2" ? "mixed" : "asset",
     cacheGovernance: {
-      bloatWarnThresholdMb: 2048,
-      coldCacheDays: 30,
-      softDeleteObservationDays: 7,
+      bloatThresholdBytes: 2 * 1024 * 1024 * 1024,
+      coldAfterDays: 30,
+      observationDays: 7,
     },
     hardlinkFallback: "fail",
     enabled: true,
@@ -149,7 +155,7 @@ export async function createTestEnvironment(
         bloatThresholdBytes: 512 * 1024 * 1024,
         maxScanFiles: 250_000,
         maxStageFiles: 5_000,
-        stagingSubtypes: ["thumbnails", "avatars", "media-cache", "update-leftovers", "logs"],
+        stagingSubtypes: [...DEFAULT_CACHE_STAGING_SUBTYPES],
         protectedExtensions: [".db", ".db-shm", ".db-wal", ".sqlite", ".ini", ".lock"],
         protectedNamePatterns: [],
         protectedPathPatterns: ["(?:^|[\\\\/])config(?:[\\\\/]|$)"],

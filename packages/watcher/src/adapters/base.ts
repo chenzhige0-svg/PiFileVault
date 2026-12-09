@@ -10,7 +10,20 @@ import {
 } from "@pifv/shared";
 
 import { isJunkFileName, isTemporaryFileName } from "../stability.js";
-import { buildSourceContext } from "./context.js";
+import { buildSourceContext, readDirectoryRecords } from "./context.js";
+
+const AUDITABLE_DIRECTORY_NAMES = new Set([
+  "log",
+  "logs",
+  "crash",
+  "crashes",
+  "crashdumps",
+  "diagnostics",
+  "temp",
+  "tmp",
+  "cache",
+  "caches",
+]);
 
 export interface SourceAdapter {
   readonly id: string;
@@ -21,6 +34,8 @@ export interface SourceAdapter {
   classifyEntry(filePath: string): EntryClassification;
   /** Bounded software/path/sidecar evidence for prompts and the ledger. */
   extractContext(filePath: string): Promise<SourceContext>;
+  /** Directory-level export/project records the router may read in place. */
+  companionFiles?(filePath: string): Promise<string[]>;
   /** Hot/cold decision plus the concrete strategy that may reach fs-guard. */
   evaluateLifecycle(filePath: string, stat: EntryStat): SourceLifecycleSnapshot;
   /** Backwards-compatible shortcut: protected entries, and cache entries unless
@@ -28,6 +43,8 @@ export interface SourceAdapter {
   shouldIgnore(filePath: string): boolean;
   /** Directory pruning for recursive traversal and watcher setup. */
   shouldIgnoreDirectory(directoryPath: string): boolean;
+  /** True when a directory name is explicitly protected by adapter/policy ignore lists. */
+  isIgnoredDirectoryName(directoryName: string): boolean;
 }
 
 export interface EntryClassification {
@@ -185,6 +202,11 @@ export abstract class BaseSourceAdapter implements SourceAdapter {
     });
   }
 
+  async companionFiles(filePath: string): Promise<string[]> {
+    const records = await readDirectoryRecords(filePath);
+    return records.files.slice(0, 8);
+  }
+
   evaluateLifecycle(filePath: string, stat: EntryStat): SourceLifecycleSnapshot {
     return evaluateSourceLifecycle(this.policy, {
       entryClass: this.classifyEntry(filePath).kind,
@@ -215,5 +237,13 @@ export abstract class BaseSourceAdapter implements SourceAdapter {
       return this.policy.strategy !== "lifecycle-archive";
     }
     return false;
+  }
+
+  isIgnoredDirectoryName(directoryName: string): boolean {
+    const lower = directoryName.trim().toLowerCase();
+    if (!this.ignoreDirNames.has(lower)) return false;
+    // Cache audits still need to see staging/log directories; destructive
+    // protection is for containers such as `db_storage`, not report surfaces.
+    return !AUDITABLE_DIRECTORY_NAMES.has(lower);
   }
 }

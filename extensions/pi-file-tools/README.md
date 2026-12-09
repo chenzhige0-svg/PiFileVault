@@ -12,6 +12,7 @@ PiFileVault L3 interactive `pi` extension exposing safe read, dry-run staging, h
 ## Code Truth Sources
 
 - Registered tools & TypeBox parameter schemas: `extensions/pi-file-tools/src/index.ts`
+- Cache observation status and controlled release: `extensions/pi-file-tools/src/cache-tools.ts`
 - L3 context snapshot, `_Review` queue tools & overrides: `extensions/pi-file-tools/src/l3-context.ts`
 - Two-phase plan staging store (`plan_batch` -> `apply_plan`): `extensions/pi-file-tools/src/plan-store.ts`
 - Native `tool_call` / `user_bash` safety guardrails (`PIFV_GUARD_STRICT`, `PIFV_GUARD_EXTRA_EDIT_ROOTS`): `extensions/pi-file-tools/src/guard.ts`
@@ -20,5 +21,5 @@ PiFileVault L3 interactive `pi` extension exposing safe read, dry-run staging, h
 ## Safety Invariants
 
 - All mutations run only after interactive confirmation (`ctx.ui.confirm`) and go through `@pifv/fs-guard` (atomic copy/move, hash verification, reversible `_Trash`).
-- Permanent cache observation release remains CLI-only (`pnpm cli cache release <txId> --confirm`).
+- `cache_status` is read-only. `release_cache_observation` refuses non-due batches and still asks for confirmation; the CLI parity path is `pnpm cli cache release <txId> --confirm`.
 - `tool_call` and `user_bash` refuse writes/shell mutations inside `D:\PiFileVault`, `data/ledger.db`, active `config/*.yaml`, or paths outside the repository.

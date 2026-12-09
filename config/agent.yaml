@@ -142,6 +142,10 @@ cacheGovernance:
   # L2 cache audit and reversible cleanup. Files are never deleted in place:
   # cold candidates move to _Trash/cache-observation/<txId>/ and can be restored
   # with `pifv undo <txId>` until the user explicitly releases them.
+  #
+  # Per-source overrides in sources.yaml use exactly these names and units:
+  # coldAfterDays, observationDays, bloatThresholdBytes. Omitted override
+  # fields inherit the agent value without any MB/byte conversion.
   enabled: true
   coldAfterDays: 30
   hotWindowDays: 7

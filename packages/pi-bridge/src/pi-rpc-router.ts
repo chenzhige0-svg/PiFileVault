@@ -7,7 +7,6 @@ import {
   DEFAULT_DIRECTORY_TOP_LEVELS,
   assessUntrustedContent,
   ignoreExpectedError,
-  meaningfulFileNameTokens,
   sanitizeUntrustedText,
   type ActionPlan,
   type DirectorySnapshot,
@@ -17,6 +16,7 @@ import {
 import { z } from "zod";
 
 import { ROUTER_READ_TOOLS, ROUTER_SUBMIT_TOOL } from "./router-tool-names.js";
+import { directoryScore } from "./directory-score.js";
 import type { RouterDirectoryPolicy, RouterInput, SemanticRouter } from "./types.js";
 import { RouterError } from "./types.js";
 
@@ -30,6 +30,9 @@ const RouterDecisionSchema = z.object({
   strategy: z.enum(["move", "copy", "hardlink", "index-only"]).nullish(),
   reasons: z.array(z.string()).nullish(),
   tags: z.array(z.string()).nullish(),
+  displayTitle: z.string().min(1).max(200).nullish(),
+  project: z.string().min(1).max(160).nullish(),
+  summary: z.string().min(1).max(500).nullish(),
 });
 
 type RouterDecision = z.infer<typeof RouterDecisionSchema>;
@@ -243,59 +246,6 @@ function promptValue(value: string, maxLength = 120): string {
     .replace(/\s+/g, " ")
     .trim();
   return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 3)}...` : cleaned;
-}
-
-const PROMPT_ALIAS_MAP: Record<string, string[]> = {
-  合同: ["contract", "agreement"],
-  协议: ["contract", "agreement"],
-  发票: ["invoice", "receipt", "finance"],
-  收据: ["receipt", "invoice", "finance"],
-  账单: ["bill", "invoice", "finance"],
-  论文: ["paper", "research"],
-  截图: ["screenshot", "capture"],
-  笔记: ["note", "memo"],
-  手册: ["manual", "guide"],
-  说明书: ["manual", "guide"],
-  书籍: ["book", "ebook"],
-  电子书: ["book", "ebook"],
-};
-
-function directoryScore(directory: DirectorySnapshot, profile: FileProfile): number {
-  const path = directory.path.toLowerCase();
-  let score = directory.path.split("/").filter(Boolean).length <= 2 ? 6 : 0;
-  const previewText = profile.textPreview ? ` ${profile.textPreview.slice(0, 600)}` : "";
-  const tokens = meaningfulFileNameTokens(`${profile.name}${previewText}`);
-  const expanded = new Set<string>();
-  for (const token of tokens) {
-    const lower = token.toLowerCase();
-    expanded.add(lower);
-    for (const alias of PROMPT_ALIAS_MAP[lower] ?? []) expanded.add(alias);
-  }
-  for (const token of expanded) {
-    if (token.length >= 2 && path.includes(token)) score += 6;
-  }
-  const extension = profile.ext.toLowerCase();
-  if (extension) {
-    for (const sample of directory.sampleFiles) {
-      if (sample.toLowerCase().endsWith(extension)) score += 2;
-    }
-  }
-  const mime = profile.mime.toLowerCase();
-  const hints = mime.startsWith("image/")
-    ? ["image", "photo", "picture", "screenshot"]
-    : mime.startsWith("video/")
-      ? ["video", "movie"]
-      : mime.startsWith("audio/")
-        ? ["audio", "music"]
-        : mime === "application/pdf"
-          ? ["pdf", "document", "manual", "paper", "contract"]
-          : mime.includes("officedocument")
-            ? ["office", "document", "contract", "report"]
-            : [];
-  for (const hint of hints) {
-    if (path.includes(hint)) score += 3;
-  }
-  return score;
 }
 
 export interface RouterPromptParts {
@@ -584,7 +534,7 @@ Rules:
 ${tools}
 
 JSON shape:
-{"targetDir":"${policy.workspaceDir}/...","targetName":"optional-new-basename.ext","category":"...","confidence":0.0,"isNewDir":false,"strategy":"move","reasons":["..."],"tags":["..."]}
+{"targetDir":"${policy.workspaceDir}/...","targetName":"optional-new-basename.ext","category":"...","confidence":0.0,"isNewDir":false,"strategy":"move","reasons":["..."],"tags":["..."],"displayTitle":"optional human title","project":"optional project/channel","summary":"optional one-line purpose"}
 
 SANDBOX
 root: ${input.sandboxRoot ?? "(unknown)"}
@@ -855,6 +805,9 @@ export class PiRpcRouter implements SemanticRouter {
       strategy: decision.strategy ?? "move",
       reasons: decision.reasons ?? ["pi rpc semantic decision"],
       tags: decision.tags ?? [],
+      ...(decision.displayTitle ? { displayTitle: decision.displayTitle } : {}),
+      ...(decision.project ? { project: decision.project } : {}),
+      ...(decision.summary ? { summary: decision.summary } : {}),
       review: false,
       router: "pi",
     };

@@ -7,6 +7,7 @@ import { ZodError, z } from "zod";
 
 import { adapterPreset } from "./adapter-presets.js";
 import { writeFileAtomic, writeTextFile } from "./atomic-write.js";
+import { withAgentCacheDefaults } from "./cache-policy.js";
 export { writeFileAtomic };
 import {
   AgentConfigSchema,
@@ -286,20 +287,17 @@ export async function loadProjectConfig(options: LoadConfigOptions = {}): Promis
     router: { ...agent.router, mode: routerMode },
   };
 
-  const sourceCacheDefaults = {
-    bloatWarnThresholdMb: Math.max(1, Math.round(agent.cacheGovernance.bloatThresholdBytes / (1024 * 1024))),
-    coldCacheDays: agent.cacheGovernance.coldAfterDays,
-    softDeleteObservationDays: agent.cacheGovernance.observationDays,
-  };
   const resolvedSources: SourcesFile = {
-    sources: sources.sources.map((source) => {
-      const resolved = resolveSource(repoRoot, source, {
-        from: originalRoot,
-        to: root,
-        remap: Boolean(overrideRoot),
-      });
-      return resolved.cacheGovernance ? resolved : { ...resolved, cacheGovernance: sourceCacheDefaults };
-    }),
+    sources: sources.sources.map((source) =>
+      withAgentCacheDefaults(
+        resolveSource(repoRoot, source, {
+          from: originalRoot,
+          to: root,
+          remap: Boolean(overrideRoot),
+        }),
+        agent.cacheGovernance,
+      ),
+    ),
   };
   validateSources(resolvedSources.sources);
 

@@ -3,7 +3,6 @@
  * Registers read/plan/review/rule/cache/skill tools, system-prompt context injection, and safety guardrails.
  */
 import { existsSync, statSync } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +23,8 @@ import type { CacheAuditReport, PatternAnalysis, RuleReplayReport } from "@pifv/
 import { buildExecuteRequest, createRuntime, type PipelineRuntime } from "@pifv/pipeline";
 import { Type, type Static } from "typebox";
 
+import { registerCacheTools } from "./cache-tools.js";
+import { collectDirectoryFiles, collectPlan } from "./plan-collect.js";
 import {
   createGuardPolicy,
   evaluateToolCall,
@@ -32,7 +33,7 @@ import {
   type GuardPolicy,
 } from "./guard.js";
 import { registerL3Context } from "./l3-context.js";
-import { PlanStore, type PlannedFile, type SkippedFile, type StoredPlan } from "./plan-store.js";
+import { PlanStore, type PlannedFile, type StoredPlan } from "./plan-store.js";
 
 const QuerySchema = Type.Object({
   query: Type.Optional(
@@ -125,12 +126,10 @@ const ApplyPlanSchema = Type.Object({
   planId: Type.String({ minLength: 1, maxLength: 120, description: "planId returned by plan_batch" }),
 });
 type ApplyPlanArgs = Static<typeof ApplyPlanSchema>;
-
 const PreviewSchema = Type.Object({
   path: Type.String({ description: "File to preview (absolute, or relative to the current pi cwd)" }),
 });
 type PreviewArgs = Static<typeof PreviewSchema>;
-
 const UndoSchema = Type.Object({
   txId: Type.Optional(Type.String({ description: "Transaction id to undo" })),
   last: Type.Optional(Type.Boolean({ description: "Undo the most recent applied transaction" })),
@@ -436,74 +435,6 @@ function normalizeExtensionFilter(raw: string | undefined): string | undefined {
   return trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
 }
 
-async function collectDirectoryFiles(
-  rootDir: string,
-  options: {
-    recursive: boolean;
-    extension?: string;
-    nameRegex?: RegExp;
-    limit: number;
-  },
-): Promise<string[]> {
-  const queue = [rootDir];
-  const collected: string[] = [];
-  const skipDirs = new Set([".git", "node_modules", "_Trash", "_Review", "_Incoming"]);
-
-  let dir: string | undefined;
-  while (collected.length < options.limit && (dir = queue.shift()) !== undefined) {
-    const entries = await readdir(dir, { withFileTypes: true });
-    entries.sort((left, right) => left.name.localeCompare(right.name));
-    for (const entry of entries) {
-      if (collected.length >= options.limit) break;
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (options.recursive && !skipDirs.has(entry.name) && !entry.name.startsWith(".")) {
-          queue.push(fullPath);
-        }
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      if (options.extension && path.extname(entry.name).toLowerCase() !== options.extension) continue;
-      if (options.nameRegex && !options.nameRegex.test(entry.name)) continue;
-      collected.push(fullPath);
-    }
-  }
-
-  return collected;
-}
-
-async function collectPlan(
-  runtime: PipelineRuntime,
-  paths: string[],
-): Promise<{ files: PlannedFile[]; skipped: SkippedFile[] }> {
-  const files: PlannedFile[] = [];
-  const skipped: SkippedFile[] = [];
-
-  for (const sourcePath of paths) {
-    const result = await runtime.pipeline.process(sourcePath, { dryRun: true });
-    if (result.status === "skipped") {
-      skipped.push({ sourcePath, reason: result.reason });
-      continue;
-    }
-    if (!result.targetPath) {
-      skipped.push({ sourcePath, reason: "index-only plan has no destination; nothing to apply" });
-      continue;
-    }
-    const sourceInfo = await stat(sourcePath);
-    files.push({
-      sourcePath,
-      profile: result.profile,
-      plan: result.plan,
-      policy: result.policy,
-      targetPath: result.targetPath,
-      sourceSize: sourceInfo.size,
-      sourceMtimeMs: sourceInfo.mtimeMs,
-    });
-  }
-
-  return { files, skipped };
-}
-
 function formatPlan(plan: StoredPlan): string {
   const lines = [
     `planId=${plan.id}`,
@@ -729,6 +660,7 @@ export default function piFileTools(pi: ExtensionAPI): void {
     errorText,
     resolveInputPath,
   });
+  registerCacheTools(pi, { runtimeFor, text, errorText });
 
   pi.on("tool_call", async (event, ctx) => {
     if (!isMutatingTool(event.toolName)) return;
@@ -956,7 +888,7 @@ export default function piFileTools(pi: ExtensionAPI): void {
       }
       if (params.dir) {
         const dirRoot = resolveInputPath(params.dir, ctx.cwd);
-        const dirFiles = await collectDirectoryFiles(dirRoot, {
+        const dirFiles = await collectDirectoryFiles(runtime.config.sources.sources, dirRoot, {
           recursive: params.recursive ?? false,
           ...(normalizeExtensionFilter(params.extension)
             ? { extension: normalizeExtensionFilter(params.extension) }

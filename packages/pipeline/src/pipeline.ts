@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   assessUntrustedContent,
   SourcePolicySchema,
-  evaluateSourceLifecycle,
   findMatchingWebpageFileForCompanionDir,
   findWebpageCompanionDir,
   isInsideRoot,
@@ -26,17 +25,12 @@ import {
   type SourcePolicy,
   type TransactionRecord,
 } from "@pifv/shared";
-import {
-  FsGuardError,
-  findContainingRoot,
-  pathExists,
-  type ExecuteFileRequest,
-  type FileExecutor,
-  type Ledger,
-} from "@pifv/fs-guard";
+import { FsGuardError, findContainingRoot, pathExists, type FileExecutor, type Ledger } from "@pifv/fs-guard";
 import type { RouterInput, SemanticRouter } from "@pifv/pi-bridge";
 
 import { ContextAssembler } from "./context.js";
+import { archiveGroupingDir, sanitizeTargetName } from "./archive-layout.js";
+import { buildExecuteRequest, profileSummary, sidecarTitle } from "./execute-request.js";
 import { listExistingDirs } from "./dirs.js";
 import {
   buildBasicProfile,
@@ -49,6 +43,9 @@ import type { LearningService } from "./learning.js";
 import { isTextLike } from "./mime.js";
 import { RuleMatcher } from "./rules.js";
 import { contentSniffFromMetadata } from "./sniff.js";
+import { resolveSourceContext, sourceAdapterFor } from "./source-adapters.js";
+
+export { buildExecuteRequest, profileSummary };
 
 export interface ConfigReloadEvent {
   rulesChanged: boolean;
@@ -105,38 +102,6 @@ export interface PipelineProcessed {
 
 export type PipelineResult = PipelineSkipped | PipelineProcessed;
 
-const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
-
-function sanitizeTargetName(
-  requested: string | undefined,
-  fallback: string,
-  sourceExtension: string,
-): string {
-  const raw = (requested ?? fallback).replace(/\\/g, "/");
-  let candidate = path.posix
-    .basename(raw)
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[. ]+$/g, "");
-  if (!candidate || candidate === "." || candidate === "..") return fallback;
-
-  // The model may rename, but it never changes the file type. Force the
-  // original extension so a vision/typo mistake cannot turn a PDF into .exe.
-  const extension = path.extname(candidate).toLowerCase();
-  const originalExtension = sourceExtension.toLowerCase();
-  if (originalExtension && extension !== originalExtension) {
-    const stem = extension ? candidate.slice(0, -extension.length) : candidate;
-    candidate = `${stem.replace(/[. ]+$/g, "")}${originalExtension}`;
-  }
-  if (WINDOWS_RESERVED_NAME.test(candidate)) candidate = `_${candidate}`;
-  if (candidate.length > 180) {
-    const suffix = path.extname(candidate);
-    candidate = `${candidate.slice(0, 180 - suffix.length)}${suffix}`;
-  }
-  return candidate || fallback;
-}
-
 function samePath(left: string, right: string): boolean {
   const a = path.resolve(left);
   const b = path.resolve(right);
@@ -157,113 +122,6 @@ function statStamp(file: string): Promise<string> {
     (info) => `${info.mtimeMs}:${info.size}`,
     () => "missing",
   );
-}
-
-/**
- * Fills the gaps in adapter-provided context. Direct `process` calls have no
- * watcher adapter, so the policy role is the fallback classification and the
- * lifecycle is recomputed from mtime. Adapter evidence always wins.
- */
-function normalizeSourceContext(
-  policy: SourcePolicy,
-  filePath: string,
-  input: SourceContext | undefined,
-  mtimeMs: number | undefined,
-): SourceContext {
-  const entryClass = input?.entryClass ?? (policy.role === "cache" ? "cache" : "asset");
-  const lifecycle =
-    input?.lifecycle ??
-    (policy.kind === "l2"
-      ? evaluateSourceLifecycle(policy, {
-          entryClass,
-          ...(mtimeMs !== undefined ? { mtimeMs } : {}),
-        })
-      : undefined);
-  const root = path.resolve(policy.root);
-  const absolute = path.resolve(filePath);
-  const relative = path.relative(root, absolute);
-  const relativePath =
-    input?.relativePath ??
-    (relative.startsWith("..") || path.isAbsolute(relative)
-      ? path.basename(absolute)
-      : relative.replace(/\\/g, "/"));
-  const boundedRelativePath = relativePath.length > 1_000 ? `${relativePath.slice(0, 997)}...` : relativePath;
-  const hints = [
-    ...(input?.hints ?? []),
-    ...(lifecycle && !input?.lifecycle ? [`lifecycle:${lifecycle.state}`] : []),
-  ];
-  return {
-    ...(policy.software ? { software: policy.software } : {}),
-    ...input,
-    ...(boundedRelativePath ? { relativePath: boundedRelativePath } : {}),
-    entryClass,
-    ...(lifecycle ? { lifecycle } : {}),
-    ...(hints.length > 0 ? { hints: [...new Set(hints)].slice(0, 20) } : {}),
-  };
-}
-
-export function profileSummary(profile: FileProfile, plan: ActionPlan): string {
-  const preview = profile.textPreview.replace(/\s+/g, " ").trim();
-  if (preview) return preview.slice(0, 280);
-  return plan.reasons.slice(0, 2).join("; ").slice(0, 280);
-}
-
-/** Shared builder so pipeline and L3 extension write identical ledger fields. */
-export function buildExecuteRequest(input: {
-  profile: FileProfile;
-  plan: ActionPlan;
-  policy: SourcePolicy;
-  targetPath: string;
-  targetDir: string;
-  suggestedDir?: string;
-  suggestedName?: string;
-  sourceSha256: string;
-  sourceSize: number;
-  sourceMtimeMs?: number;
-  adapterId?: string;
-  dryRun?: boolean;
-  tier?: 0 | 1 | 1.5 | 2;
-  latencyMs?: number;
-}): ExecuteFileRequest {
-  const { profile, plan, policy } = input;
-  const effectiveSuggestedDir = plan.review ? input.suggestedDir : input.targetDir;
-  const sourceName = path.basename(profile.path);
-  return {
-    sourcePath: profile.path,
-    targetPath: input.targetPath,
-    strategy: plan.strategy,
-    ...(profile.entryType ? { entryType: profile.entryType } : {}),
-    ...(profile.companionPaths?.length ? { companionPaths: profile.companionPaths } : {}),
-    ...(policy.hardlinkFallback ? { hardlinkFallback: policy.hardlinkFallback } : {}),
-    ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
-    sourceId: policy.id,
-    adapterId: input.adapterId ?? policy.adapter,
-    confidence: plan.confidence,
-    ...(plan.ruleId ? { ruleId: plan.ruleId } : {}),
-    mime: profile.mime,
-    category: plan.category,
-    tags: plan.tags,
-    summary: profileSummary(profile, plan),
-    originalName: sourceName,
-    router: plan.router,
-    ...(profile.textPreview ? { textPreview: profile.textPreview.slice(0, 1_000) } : {}),
-    ...(profile.sourceContext ? { sourceContext: profile.sourceContext } : {}),
-    targetDir: input.targetDir,
-    ...(effectiveSuggestedDir ? { suggestedDir: effectiveSuggestedDir } : {}),
-    ...(input.suggestedName ? { suggestedName: input.suggestedName } : {}),
-    review: plan.review,
-    sourceSha256: input.sourceSha256,
-    sourceSize: input.sourceSize,
-    ...(input.sourceMtimeMs !== undefined ? { sourceMtimeMs: input.sourceMtimeMs } : {}),
-    notes: plan.reasons.slice(0, 6).join(" | ").slice(0, 1_000),
-    ...(input.tier !== undefined ? { tier: input.tier } : {}),
-    ...(plan.metrics?.inputTokens !== undefined ? { inputTokens: plan.metrics.inputTokens } : {}),
-    ...(plan.metrics?.outputTokens !== undefined ? { outputTokens: plan.metrics.outputTokens } : {}),
-    ...(plan.metrics?.cacheReadTokens !== undefined ? { cacheReadTokens: plan.metrics.cacheReadTokens } : {}),
-    ...(plan.metrics?.costUsd !== undefined ? { costUsd: plan.metrics.costUsd } : {}),
-    ...(plan.metrics?.toolCalls !== undefined ? { toolCalls: plan.metrics.toolCalls } : {}),
-    ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
-  };
 }
 
 const TRANSIENT_ERROR_RE =
@@ -551,6 +409,7 @@ export class FilePipeline {
       try {
         const result = await this.process(task.path, {
           ...(task.sourceId ? { sourceId: task.sourceId } : {}),
+          entryType: "file",
           ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
         });
@@ -621,6 +480,7 @@ export class FilePipeline {
     const lstatInfo = options.entryType ? undefined : await lstat(filePath).catch(() => undefined);
     const entryType: "file" | "directory" =
       options.entryType ?? (lstatInfo?.isDirectory() ? "directory" : "file");
+    const sourceAdapter = options.sourceContext ? undefined : sourceAdapterFor(policy);
 
     // Tier 0: ignored noise and in-progress downloads.
     if (
@@ -673,13 +533,16 @@ export class FilePipeline {
         policy,
       };
     }
-    if (options.sourceContext?.entryClass === "protected") {
-      return {
-        status: "skipped",
-        tier: 0,
-        reason: `protected by source adapter: ${options.sourceContext.classificationReason ?? "adapter filter"}`,
-        policy,
-      };
+    const adapterReason =
+      options.sourceContext?.entryClass === "protected"
+        ? `protected by source adapter: ${options.sourceContext.classificationReason ?? "adapter filter"}`
+        : entryType === "file" && sourceAdapter?.shouldIgnore(filePath)
+          ? `ignored by source adapter (${policy.adapter}): ${name}`
+          : entryType === "directory" && sourceAdapter?.shouldIgnoreDirectory(filePath)
+            ? `ignored source adapter directory (${policy.adapter}): ${name}`
+            : undefined;
+    if (adapterReason) {
+      return { status: "skipped", tier: 0, reason: adapterReason, policy };
     }
 
     const companionPaths =
@@ -694,7 +557,14 @@ export class FilePipeline {
     let basic =
       entryType === "directory" ? await buildDirectoryProfile(filePath) : await buildBasicProfile(filePath);
     const sourceMtimeMs = typeof basic.metadata.mtimeMs === "number" ? basic.metadata.mtimeMs : undefined;
-    const sourceContext = normalizeSourceContext(policy, filePath, options.sourceContext, sourceMtimeMs);
+    const sourceContext = await resolveSourceContext({
+      policy,
+      filePath,
+      ...(options.sourceContext ? { context: options.sourceContext } : {}),
+      ...(sourceAdapter ? { adapter: sourceAdapter } : {}),
+      ...(sourceMtimeMs !== undefined ? { mtimeMs: sourceMtimeMs } : {}),
+      size: basic.size,
+    });
     basic = {
       ...basic,
       ...(companionPaths?.length ? { companionPaths } : {}),
@@ -732,11 +602,36 @@ export class FilePipeline {
       return this.finalize(plan, basic, basic, policy, dryRun, options, 2, [], Date.now() - startedAt);
     }
 
-    // Tier 0: SHA-256 deduplication against the ledger. A row is only trusted
-    // while its path still exists, is not this source path, and is NOT merely
-    // awaiting confirmation inside `_Review`.
+    // Tier 0: L2 source fingerprint ledger. The fingerprint is keyed by
+    // (source_id, source_path), so an unchanged software file is skipped even
+    // when the user deleted/edited the Workspace copy, and two different
+    // sources with identical bytes never erase each other's index row.
+    if (policy.kind === "l2" && sourceMtimeMs !== undefined) {
+      const fingerprint = this.ledger.getSourceFingerprint(policy.id, filePath);
+      if (
+        fingerprint &&
+        fingerprint.status !== "missing" &&
+        fingerprint.mtimeMs === sourceMtimeMs &&
+        fingerprint.size === basic.size &&
+        (!fingerprint.sha256 || fingerprint.sha256 === basic.sha256)
+      ) {
+        return {
+          status: "skipped",
+          tier: 0,
+          reason: `L2 source unchanged since ${fingerprint.status === "deduplicated" ? "deduplication" : "ingest"} (${fingerprint.sourcePath})`,
+          policy,
+          profile: basic,
+        };
+      }
+    }
+
+    // Tier 0: SHA-256 deduplication against the ledger. Only L1 inbox files use
+    // global content dedupe; L2 files are owned by their source fingerprint,
+    // because identical bytes from two software roots are distinct records.
+    // A row is only trusted while its path still exists, is not this source
+    // path, and is NOT merely awaiting confirmation inside `_Review`.
     const reviewRoot = joinUnderRoot(this.config.agent.sandbox.root, this.config.agent.sandbox.reviewDir);
-    const existing = this.ledger.findByHash(basic.sha256, basic.size);
+    const existing = policy.kind === "l1" ? this.ledger.findByHash(basic.sha256, basic.size) : undefined;
     if (existing) {
       const isSameFile = samePath(existing.path, filePath);
       const inReview = isInsideRoot(reviewRoot, existing.path);
@@ -785,17 +680,17 @@ export class FilePipeline {
       }
     }
 
-    // Tier 1: deterministic metadata-only YAML rules. No extractor, no model call.
-    const rulePlan = this.matcher.matchTier1(basic, policy.strategy, policy.id);
+    // Observation-only entries (cache / hot lifecycle files) are decided before
+    // global Tier-1 rules. Only a rule that explicitly names this source may
+    // annotate them; everything else stays in place without extraction or a call.
+    const observationOnly = policy.kind === "l2" && isObservationOnly(policy, sourceContext);
+    const rulePlan = this.matcher.matchTier1(basic, policy.strategy, policy.id, {
+      explicitSourceOnly: observationOnly,
+    });
     if (rulePlan) {
       return this.finalize(rulePlan, basic, basic, policy, dryRun, options, 1, [], Date.now() - startedAt);
     }
-
-    // Cache and lifecycle observations do not need content extraction or a
-    // model call. A Tier-1 rule above may still deliberately harvest a cache
-    // file; everything else is indexed in place and never copied into Workspace.
-    const policyStrategy = resolveSourceStrategy(policy, sourceContext);
-    if (policy.kind === "l2" && policyStrategy === "index-only" && isObservationOnly(policy, sourceContext)) {
+    if (observationOnly) {
       const plan = this.observationPlan(filePath, sourceContext);
       return this.finalize(plan, basic, basic, policy, dryRun, options, 0, [], Date.now() - startedAt);
     }
@@ -1029,7 +924,6 @@ export class FilePipeline {
               maxSamples: 0,
             }).catch(() => [...directoryMap])
           : directoryMap;
-
       // The semantic router is untrusted output. Only <workspace>/** is acceptable
       // for normal archival; everything else is redirected to review.
       const workspaceSafe = isInsideWorkspaceDir(targetDir, workspaceDir);
@@ -1109,18 +1003,45 @@ export class FilePipeline {
         reasons.push("L2 move request downgraded to copy");
       }
 
+      // Cold-archive grouping is a deterministic suffix of an already validated
+      // Workspace target. It never applies to `_Review` items.
+      if (
+        !review &&
+        policy.kind === "l2" &&
+        policy.strategy === "lifecycle-archive" &&
+        profile.sourceContext?.lifecycle?.state === "cold"
+      ) {
+        const grouped = archiveGroupingDir(
+          targetDir,
+          policy.lifecycle?.archiveGrouping ?? "none",
+          profile.sourceContext,
+          typeof source.metadata.mtimeMs === "number" ? source.metadata.mtimeMs : undefined,
+        );
+        if (grouped !== targetDir) {
+          targetDir = grouped;
+          reasons.push(`Cold-archive grouping: ${grouped}`);
+        }
+      }
+
       const sourceName = path.basename(profile.path);
-      const computedTargetName = sanitizeTargetName(
+      let computedTargetName = sanitizeTargetName(
         inputPlan.targetName,
         sourceName,
         profile.entryType === "directory" ? "" : path.extname(sourceName),
       );
+      if (strategy === "zip" && path.extname(computedTargetName).toLowerCase() !== ".zip") {
+        const extension = path.extname(computedTargetName);
+        const stem = extension ? computedTargetName.slice(0, -extension.length) : computedTargetName;
+        computedTargetName = `${stem || sourceName}.zip`;
+      }
       // Do not destructively apply an unconfirmed/low-confidence rename in `_Review`.
       // Keep the original filename on disk and record any proposed rename as `suggestedName`.
       const suggestedName = review && computedTargetName !== sourceName ? computedTargetName : undefined;
       const targetName = review ? sourceName : computedTargetName;
       const targetPath = joinUnderRoot(this.config.agent.sandbox.root, `${targetDir}/${targetName}`);
 
+      const displayTitle = inputPlan.displayTitle ?? sidecarTitle(profile);
+      const project = inputPlan.project ?? profile.sourceContext?.channelOrProject;
       const plan: ActionPlan = {
         ...inputPlan,
         sourcePath: profile.path,
@@ -1131,6 +1052,8 @@ export class FilePipeline {
         reasons,
         review,
         isNewDir,
+        ...(displayTitle ? { displayTitle } : {}),
+        ...(project ? { project } : {}),
         ...(review && isNewDir && suggestedDir ? { suggestedNewDir: suggestedDir } : {}),
       };
 
@@ -1152,6 +1075,18 @@ export class FilePipeline {
           ...(latencyMs !== undefined ? { latencyMs } : {}),
         }),
       );
+
+      if (policy.kind === "l2" && !dryRun && typeof source.metadata.mtimeMs === "number") {
+        this.ledger.recordSourceFingerprint({
+          sourceId: policy.id,
+          sourcePath: source.path,
+          sha256: source.sha256,
+          size: source.size,
+          mtimeMs: source.metadata.mtimeMs,
+          status: "ingested",
+          txId: result.record.txId,
+        });
+      }
 
       return {
         status: result.dryRun ? "planned" : "applied",

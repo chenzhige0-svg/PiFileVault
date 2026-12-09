@@ -1,5 +1,17 @@
 const TEMPLATE_TOKEN = /\{([^{}]+)\}/g;
-const VALID_TOKENS = new Set(["name", "stem", "ext", "date", "year", "month", "day", "category"]);
+const VALID_TOKENS = new Set([
+  "name",
+  "stem",
+  "ext",
+  "date",
+  "year",
+  "month",
+  "day",
+  "category",
+  "software",
+  "project",
+  "title",
+]);
 
 const UNSAFE_FILENAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/g;
 
@@ -12,6 +24,12 @@ export interface RenameTemplateContext {
   mtimeMs?: number;
   now?: number;
   category?: string;
+  /** Adapter-derived software label, e.g. WeChat. */
+  software?: string;
+  /** Adapter-derived channel/project clue. */
+  project?: string;
+  /** Semantic title from sidecar metadata. */
+  title?: string;
 }
 
 function pad(value: number): string {
@@ -89,6 +107,9 @@ export function renderRenameTemplate(template: string, context: RenameTemplateCo
     month: parts.month,
     day: parts.day,
     category: context.category ?? "",
+    software: context.software ?? "",
+    project: context.project ?? "",
+    title: context.title ?? "",
   };
 
   const rendered = template.replace(TEMPLATE_TOKEN, (_match, token: string) =>

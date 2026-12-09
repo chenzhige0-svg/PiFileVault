@@ -46,13 +46,24 @@ pnpm check:py
 pnpm check:fast
 ```
 
+### Obsidian 笔记测试
+
+在 PowerShell 中把 `PIFV_OBSIDIAN_VAULT` 指向 Vault 根目录。`l2-obsidian` 只索引 Markdown 笔记，跳过 `.obsidian` 和 `.trash`，原笔记留在原处。笔记顶部 YAML 中的标题、作者、日期和标签会随索引记录。先用本地 `mock` 路由预览少量笔记，再执行索引。
+
+```powershell
+$env:PIFV_OBSIDIAN_VAULT = 'D:\Path\To\YourVault'
+pnpm exec tsx --tsconfig tsconfig.base.json packages/cli/src/index.ts sources list
+pnpm exec tsx --tsconfig tsconfig.base.json packages/cli/src/index.ts scan "$env:PIFV_OBSIDIAN_VAULT" --router mock --max-files 5 --dry-run
+pnpm exec tsx --tsconfig tsconfig.base.json packages/cli/src/index.ts scan "$env:PIFV_OBSIDIAN_VAULT" --router mock --max-files 5
+```
+
 ## 3. 代码真相源索引
 
 配置字段、工具参数与 API 契约不再在文档中重复抄写，统一以源码中的 Schema / TypeBox / Commander / OpenAPI 定义为准：
 
 | 模块                | 真相源路径                               | 职责边界                                                                                    |
 | ------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 核心契约与配置      | `packages/shared/src/schemas.ts`         | 全部配置、事件、计划、账本、纠偏的 Zod Schema（内嵌 `.describe()`）与安全辅助               |
+| 核心契约与配置      | `packages/shared/src/schemas.ts`         | 配置、事件、计划、账本、纠偏的 Zod Schema；缓存与 watcher 策略拆至同目录 `*-policy.ts`       |
 | 安全底座与账本      | `packages/fs-guard/src/executor.ts`      | 路径沙盒、防 symlink 逃逸、原子移动/硬链接、`_Trash` 软删除、SQLite 账本与 `undo`           |
 | 监听与 L2 适配器    | `packages/watcher/src/watcher.ts`        | 文件稳定态检测、L1 队列及 `packages/watcher/src/adapters` L2 适配器                         |
 | 分类与治理管道      | `packages/pipeline/src/pipeline.ts`      | Tier-0 去重、Tier-1/1.5 规则、Tier-2 提取路由、目录治理、缓存治理与手动对账                 |

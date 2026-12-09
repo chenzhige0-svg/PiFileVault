@@ -80,19 +80,23 @@ describe("source depth safety", () => {
       ...base,
       kind: "l1",
       cacheGovernance: {
-        bloatWarnThresholdMb: 16,
-        coldCacheDays: 7,
-        softDeleteObservationDays: 2,
+        bloatThresholdBytes: 16 * 1024 * 1024,
+        coldAfterDays: 7,
+        observationDays: 2,
       },
     });
     expect(custom.cacheGovernance).toMatchObject({
-      bloatWarnThresholdMb: 16,
-      coldCacheDays: 7,
-      softDeleteObservationDays: 2,
+      bloatThresholdBytes: 16 * 1024 * 1024,
+      coldAfterDays: 7,
+      observationDays: 2,
     });
     expect(l2.maxDepth).toBe(3);
     expect(l2.role).toBe("mixed");
-    expect(l2.lifecycle).toEqual({ minAgeDays: 30, archiveStrategy: "copy" });
+    expect(l2.lifecycle).toEqual({
+      minAgeDays: 30,
+      archiveStrategy: "copy",
+      archiveGrouping: "none",
+    });
   });
 
   it("rejects lifecycle-archive on an L1 inbox", async () => {
@@ -130,6 +134,62 @@ describe("source depth safety", () => {
     });
     expect(config.agent.cacheGovernance.stagingSubtypes).toContain("thumbnails");
     expect(config.agent.cacheGovernance.stagingSubtypes).not.toContain("documents");
+  });
+
+  it("inherits agent cache settings without MB conversion and rejects legacy source names", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    const agentFile = path.join(configDir, "agent.yaml");
+    const existing = await readFile(agentFile, "utf8");
+    await writeFile(
+      agentFile,
+      `${existing}\ncacheGovernance:\n  coldAfterDays: 45\n  observationDays: 3\n  bloatThresholdBytes: 123456789\n`,
+      "utf8",
+    );
+
+    const loaded = await loadProjectConfig({ configDir });
+    expect(loaded.sources.sources[0]?.cacheGovernance).toEqual({
+      coldAfterDays: 45,
+      observationDays: 3,
+      bloatThresholdBytes: 123_456_789,
+    });
+
+    const sourceRoot = path.join(tempDir, "inbox");
+    await writeFile(
+      path.join(configDir, "sources.yaml"),
+      `sources:
+  - id: inbox
+    kind: l1
+    adapter: generic-download
+    root: '${yamlPath(sourceRoot)}'
+    strategy: move
+    maxDepth: 0
+    cacheGovernance:
+      coldAfterDays: 10
+`,
+      "utf8",
+    );
+    const partial = await loadProjectConfig({ configDir });
+    expect(partial.sources.sources[0]?.cacheGovernance).toEqual({
+      coldAfterDays: 10,
+      observationDays: 3,
+      bloatThresholdBytes: 123_456_789,
+    });
+
+    await writeFile(
+      path.join(configDir, "sources.yaml"),
+      `sources:
+  - id: inbox
+    kind: l1
+    adapter: generic-download
+    root: '${yamlPath(sourceRoot)}'
+    strategy: move
+    maxDepth: 0
+    cacheGovernance:
+      coldCacheDays: 7
+`,
+      "utf8",
+    );
+    await expect(loadProjectConfig({ configDir })).rejects.toThrow(/coldCacheDays|cacheGovernance/);
   });
 
   it("rejects an invalid cache protection regex", async () => {

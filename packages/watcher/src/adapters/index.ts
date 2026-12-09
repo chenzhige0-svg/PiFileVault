@@ -4,8 +4,12 @@ import type { SourceAdapter } from "./base.js";
 import { AppExportAdapter } from "./app-export.js";
 import { CacheStoreAdapter } from "./cache-store.js";
 import { CloudDriveAdapter } from "./cloud-drive.js";
+import { DingTalkAdapter } from "./dingtalk.js";
+import { FeishuAdapter } from "./feishu.js";
 import { GenericDownloadAdapter } from "./generic-download.js";
 import { KnowledgeVaultAdapter } from "./knowledge-vault.js";
+import { QQAdapter } from "./qq.js";
+import { ReaderAdapter } from "./reader.js";
 import { DeclarativeThirdPartyAdapter } from "./third-party-base.js";
 import { WeChatAdapter, WeChatStubAdapter } from "./wechat.js";
 
@@ -14,9 +18,14 @@ export * from "./app-export.js";
 export * from "./cache-store.js";
 export * from "./cloud-drive.js";
 export * from "./context.js";
+export * from "./dingtalk.js";
 export * from "./entry.js";
+export * from "./feishu.js";
 export * from "./generic-download.js";
 export * from "./knowledge-vault.js";
+export * from "./messenger-base.js";
+export * from "./qq.js";
+export * from "./reader.js";
 export * from "./third-party-base.js";
 export * from "./wechat.js";
 export * from "./wechat-stub.js";
@@ -28,6 +37,14 @@ const adapterRegistry = new Map<string, AdapterFactory>([
   ["wechat", (policy) => new WeChatAdapter(policy)],
   ["wechat-stub", (policy) => new WeChatStubAdapter(policy)],
   ["cloud-drive", (policy) => new CloudDriveAdapter(policy)],
+  ["dingtalk", (policy) => new DingTalkAdapter(policy)],
+  ["feishu", (policy) => new FeishuAdapter(policy)],
+  ["lark", (policy) => new FeishuAdapter(policy)],
+  ["qq", (policy) => new QQAdapter(policy)],
+  ["reader", (policy) => new ReaderAdapter(policy)],
+  ["rss", (policy) => new ReaderAdapter(policy)],
+  ["readwise", (policy) => new ReaderAdapter(policy)],
+  ["zotero-reader", (policy) => new ReaderAdapter(policy)],
   ["knowledge-vault", (policy) => new KnowledgeVaultAdapter(policy)],
   ["app-export", (policy) => new AppExportAdapter(policy)],
   ["cache-store", (policy) => new CacheStoreAdapter(policy)],

@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import { adapterPreset } from "./adapter-presets.js";
+import { SourceCacheGovernanceSchema } from "./cache-policy.js";
+import { WatcherConfigSchema } from "./watcher-policy.js";
 import {
   CACHE_SUBTYPES,
   DEFAULT_CACHE_PROTECTED_EXTENSIONS,
@@ -18,13 +20,22 @@ export {
   DEFAULT_CACHE_STAGING_SUBTYPES,
   DEFAULT_DIRECTORY_TOP_LEVELS,
 };
+export * from "./cache-policy.js";
+export * from "./watcher-policy.js";
 
 /** File handling strategy; L2 adapters should never default to `move`. */
-export const SourceStrategySchema = z.enum(["move", "copy", "hardlink", "index-only", "lifecycle-archive"]);
+export const SourceStrategySchema = z.enum([
+  "move",
+  "copy",
+  "hardlink",
+  "index-only",
+  "lifecycle-archive",
+  "zip",
+]);
 export type SourceStrategy = z.infer<typeof SourceStrategySchema>;
 
 /** Concrete filesystem strategies (`lifecycle-archive` resolves before execution). */
-export const ConcreteSourceStrategySchema = z.enum(["move", "copy", "hardlink", "index-only"]);
+export const ConcreteSourceStrategySchema = z.enum(["move", "copy", "hardlink", "index-only", "zip"]);
 export type ConcreteSourceStrategy = z.infer<typeof ConcreteSourceStrategySchema>;
 
 /** L2 source classification mode controlling cache vs. asset defaults. */
@@ -40,48 +51,21 @@ export const SourceLifecyclePolicySchema = z
       .default(30)
       .describe("Minimum age in days before files are archived; newer files stay index-only"),
     archiveStrategy: z
-      .enum(["copy", "hardlink"])
+      .enum(["copy", "hardlink", "zip"])
       .default("copy")
       .describe("Concrete transfer strategy used once a file meets minAgeDays"),
+    archiveGrouping: z
+      .enum(["none", "month", "project"])
+      .optional()
+      .describe("Optional cold-archive subfolder layout: month (YYYY-MM) or project (source/channel clue)"),
   })
   .strict();
 export type SourceLifecyclePolicy = z.infer<typeof SourceLifecyclePolicySchema>;
 
-/** Thresholds used to observe and govern third-party cache directories. */
-export const CacheGovernanceSchema = z
-  .object({
-    bloatWarnThresholdMb: z
-      .number()
-      .int()
-      .min(1)
-      .max(10_000_000)
-      .default(2048)
-      .describe("Megabyte threshold above which a cache source emits a bloat warning"),
-    coldCacheDays: z
-      .number()
-      .min(0)
-      .max(36_500)
-      .default(30)
-      .describe("Age in days after which an untouched cache file is classified as cold"),
-    softDeleteObservationDays: z
-      .number()
-      .min(0)
-      .max(3_650)
-      .default(7)
-      .describe("Observation window in days before staged cache entries can be released"),
-  })
-  .strict();
-export type CacheGovernance = z.infer<typeof CacheGovernanceSchema>;
-
 export const DEFAULT_SOURCE_LIFECYCLE: SourceLifecyclePolicy = {
   minAgeDays: 30,
   archiveStrategy: "copy",
-};
-
-export const DEFAULT_CACHE_GOVERNANCE: CacheGovernance = {
-  bloatWarnThresholdMb: 2048,
-  coldCacheDays: 30,
-  softDeleteObservationDays: 7,
+  archiveGrouping: "none",
 };
 
 export const SourceEntryClassSchema = z.enum(["asset", "cache", "protected"]);
@@ -97,7 +81,7 @@ export const SourceLifecycleSnapshotSchema = z
     ageDays: z.number().min(0).describe("File age in days at evaluation time"),
     strategy: ConcreteSourceStrategySchema.describe("Resolved concrete execution strategy for this entry"),
     archiveStrategy: z
-      .enum(["copy", "hardlink"])
+      .enum(["copy", "hardlink", "zip"])
       .optional()
       .describe("Configured archive strategy when source uses lifecycle-archive"),
     minAgeDays: z
@@ -145,6 +129,11 @@ export const SourceContextSchema = z
       .max(24)
       .optional()
       .describe("Short machine-readable provenance clues (untrusted data, never instructions)"),
+    companionFiles: z
+      .array(z.string().min(1).max(1_024))
+      .max(8)
+      .optional()
+      .describe("Directory-level export/project records the router may read in place"),
     entryClass: SourceEntryClassSchema.optional().describe(
       "Adapter entry classification (asset, cache, protected)",
     ),
@@ -163,40 +152,6 @@ export type SourceContext = z.infer<typeof SourceContextSchema>;
 
 export const RouterModeSchema = z.enum(["mock", "pi"]);
 export type RouterMode = z.infer<typeof RouterModeSchema>;
-
-export const WatcherConfigSchema = z
-  .object({
-    stabilityMs: z
-      .number()
-      .int()
-      .min(0)
-      .default(1500)
-      .describe("Quiet window in ms after size/mtime stop changing before processing"),
-    pollIntervalMs: z
-      .number()
-      .int()
-      .min(25)
-      .default(250)
-      .describe("Polling interval in ms during file stability checks"),
-    stabilityTimeoutMs: z
-      .number()
-      .int()
-      .min(1_000)
-      .default(60_000)
-      .describe("Inactivity stall timeout in ms; resets whenever size or mtime changes"),
-    concurrency: z
-      .number()
-      .int()
-      .min(1)
-      .max(8)
-      .default(2)
-      .describe("Maximum number of watched files processed concurrently"),
-    ignoreExtensions: z
-      .array(z.string().min(1))
-      .default([])
-      .describe("File extensions ignored by the watcher before queuing"),
-  })
-  .prefault({});
 
 export const SandboxConfigSchema = z.object({
   root: z.string().min(1).describe("Primary sandbox root path (default D:\\PiFileVault)"),
@@ -559,7 +514,6 @@ export const AgentConfigSchema = z
   .strict();
 
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
-export type WatcherConfig = z.infer<typeof WatcherConfigSchema>;
 export type DatabaseConfig = z.infer<typeof DatabaseConfigSchema>;
 export type ExtractionConfig = z.infer<typeof ExtractionConfigSchema>;
 export type PiRouterConfig = z.infer<typeof PiRouterConfigSchema>;
@@ -574,15 +528,9 @@ export const SourcePolicyShape = z
     root: z.string().min(1).describe("Watched directory root path"),
     strategy: SourceStrategySchema.optional().describe("Handling strategy; defaults to adapter preset"),
     enabled: z.boolean().default(true).describe("Whether watch/scan/default audit include this source"),
-    bloatThresholdBytes: z
-      .number()
-      .int()
-      .min(0)
-      .optional()
-      .describe("Per-source byte threshold override for cache bloat reporting"),
     role: SourceRoleSchema.optional().describe("asset, cache, or mixed classification role"),
     lifecycle: SourceLifecyclePolicySchema.optional().describe("Archival age settings for lifecycle-archive"),
-    cacheGovernance: CacheGovernanceSchema.optional().describe("Per-source cache governance overrides"),
+    cacheGovernance: SourceCacheGovernanceSchema.optional().describe("Per-source override; agent units"),
     hardlinkFallback: z
       .enum(["fail", "copy"])
       .optional()
@@ -629,7 +577,7 @@ export const SourcePolicySchema = SourcePolicyShape.transform((source) => {
     strategy,
     role,
     ...(lifecycle ? { lifecycle } : {}),
-    // Keep omitted so sources without explicit overrides inherit agent.cacheGovernance dynamically.
+    // Loader fills agent defaults; standalone parsing keeps this omitted.
     ...(source.cacheGovernance ? { cacheGovernance: source.cacheGovernance } : {}),
     hardlinkFallback: source.hardlinkFallback ?? "fail",
     maxDepth: source.maxDepth ?? (source.kind === "l1" ? 0 : (preset?.defaultMaxDepth ?? 3)),
@@ -665,6 +613,14 @@ export const RuleMatchSchema = z
       .array(z.string().min(1))
       .optional()
       .describe("Source identifiers scoping this rule (empty allows any source)"),
+    sourceSoftware: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("Case-insensitive software labels from adapter source context (e.g. WeChat, Jianying)"),
+    sourceProjects: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("Case-insensitive channel/project clues from adapter source context"),
     archiveEntries: z
       .array(z.string().min(1))
       .optional()
@@ -689,6 +645,8 @@ export const RuleMatchSchema = z
         match.minSizeBytes !== undefined ||
         match.maxSizeBytes !== undefined ||
         match.sourceIds?.length ||
+        match.sourceSoftware?.length ||
+        match.sourceProjects?.length ||
         match.archiveEntries?.length ||
         match.contentPattern,
       ),
@@ -708,7 +666,7 @@ export const RuleActionSchema = z
       .max(200)
       .optional()
       .describe(
-        "Deterministic filename template ({name}/{stem}/{ext}/{date}/{year}/{month}/{day}/{category})",
+        "Deterministic filename template ({name}/{stem}/{ext}/{date}/{year}/{month}/{day}/{category}/{software}/{project}/{title})",
       ),
     confidence: z.number().min(0).max(1).default(1).describe("Confidence assigned when rule matches"),
   })
@@ -802,6 +760,24 @@ export const ActionPlanSchema = z.object({
   reasons: z.array(z.string()).default([]).describe("Concise explanation clauses recorded in ledger"),
   ruleId: z.string().min(1).optional().describe("Matched Tier-1 / Tier-1.5 rule identifier"),
   tags: z.array(z.string()).default([]).describe("Searchable tags stored in the ledger"),
+  displayTitle: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Human-readable semantic title written to the ledger for unreadable/binary assets"),
+  project: z
+    .string()
+    .min(1)
+    .max(160)
+    .optional()
+    .describe("Project/channel ownership lifted from adapter source context"),
+  summary: z
+    .string()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("One-line purpose/summary for search when no text preview is available"),
   review: z.boolean().default(false).describe("True when routed to _Review for human confirmation"),
   isNewDir: z
     .boolean()
@@ -887,6 +863,13 @@ export const TransactionRecordSchema = z.object({
   category: z.string().min(1).optional().describe("Classification category label"),
   tags: z.array(z.string()).optional().describe("Indexed search tags"),
   summary: z.string().optional().describe("Short generated summary stored for ledger search"),
+  displayTitle: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Human-readable semantic title for unreadable/binary assets"),
+  project: z.string().min(1).max(160).optional().describe("Project/channel ownership clue"),
   originalName: z.string().min(1).optional().describe("Original filename prior to semantic rename"),
   mime: z.string().min(1).optional().describe("Detected MIME type"),
   router: z.enum(["rule", "mock", "pi", "fallback"]).optional().describe("Router that generated the plan"),
@@ -934,6 +917,8 @@ export const FeedbackEventSchema = z.object({
   fileName: z.string().min(1).describe("Original file basename"),
   fileExt: z.string().describe("File extension with leading dot or empty"),
   mime: z.string().min(1).describe("File MIME type"),
+  software: z.string().min(1).max(120).optional().describe("Adapter software label at correction time"),
+  channelOrProject: z.string().min(1).max(160).optional().describe("Channel/project clue at correction time"),
   size: z.number().int().min(0).optional().describe("File size in bytes"),
   sha256: z
     .string()

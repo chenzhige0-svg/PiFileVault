@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { CACHE_ROUTES } from "./cache-routes.js";
 import { PagedDataSchema, PaginationQuerySchema } from "./envelope.js";
 import {
   AnalyzeRulesRequestSchema,
@@ -130,15 +131,12 @@ export const CopilotApprovalParamsSchema = z.object({
 export const JobsListResponseSchema = z.object({
   items: z.array(JobRecordSchema),
 });
-
 export const PlansListResponseSchema = z.object({
   items: z.array(StoredPlanSchema),
 });
-
 export const CopilotSessionsListResponseSchema = z.object({
   items: z.array(CopilotSessionSchema),
 });
-
 export const ReviewsListResponseSchema = PagedDataSchema(ReviewItemSchema);
 export const FilesListResponseSchema = PagedDataSchema(FileIndexRowSchema);
 export const TransactionsListResponseSchema = PagedDataSchema(TransactionRecordSchema);
@@ -819,6 +817,8 @@ export const API_ROUTES = [
     params: CopilotSessionIdParamsSchema,
     response: CopilotDeleteSessionResponseSchema,
   },
+
+  ...CACHE_ROUTES,
 
   // Real-time Server-Sent Events
   {

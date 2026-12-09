@@ -40,7 +40,11 @@ describe("L2 adapter presets", () => {
 
     const cloud = SourcePolicySchema.parse({ ...base, id: "cloud", adapter: "cloud-drive" });
     expect(cloud).toMatchObject({ strategy: "lifecycle-archive", role: "asset", maxDepth: 6 });
-    expect(cloud.lifecycle).toEqual({ minAgeDays: 30, archiveStrategy: "copy" });
+    expect(cloud.lifecycle).toEqual({
+      minAgeDays: 30,
+      archiveStrategy: "copy",
+      archiveGrouping: "none",
+    });
 
     const knowledge = SourcePolicySchema.parse({ ...base, id: "vault", adapter: "knowledge-vault" });
     expect(knowledge).toMatchObject({ strategy: "index-only", role: "asset", maxDepth: 6 });
@@ -232,6 +236,12 @@ describe("app-export adapter", () => {
       JSON.stringify({ title: "Launch Final", createdAt: "2026-03-01T10:00:00Z" }),
       "utf8",
     );
+    await writeFile(
+      path.join(projectDir, "draft_meta_info.json"),
+      JSON.stringify({ project: "BrandX", title: "Launch Final Cut" }),
+      "utf8",
+    );
+    await writeFile(path.join(projectDir, "refs.bib"), "@article{demo}", "utf8");
 
     expect(appExportProject(root, file)).toBe("BrandX");
 
@@ -246,6 +256,8 @@ describe("app-export adapter", () => {
     expect(context.inferredDate).toBe("2026-03-01");
     expect(context.sidecarMetadata).toMatchObject({ title: "Launch Final" });
     expect(context.hints).toContain("app-export");
+    expect(context.companionFiles?.some((entry) => entry.endsWith("draft_meta_info.json"))).toBe(true);
+    expect(context.companionFiles?.some((entry) => entry.endsWith("refs.bib"))).toBe(true);
   });
 });
 

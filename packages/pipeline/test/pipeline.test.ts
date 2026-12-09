@@ -229,9 +229,9 @@ describe("tiered pipeline", () => {
       strategy: "copy",
       rules: [imageRule],
     });
-    const source = path.join(env.sourceRoot, "wechat.png");
+    const source = path.join(env.sourceRoot, "FileStorage", "File", "2026-01", "wechat.png");
+    await mkdir(path.dirname(source), { recursive: true });
     await writeFile(source, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-
     const result = mustProcess(await env.pipeline.process(source, { dryRun: true }));
     expect(result.plan.strategy).toBe("copy");
 
@@ -517,7 +517,7 @@ describe("tiered pipeline", () => {
     env = await createTestEnvironment(tempDir, {
       kind: "l2",
       strategy: "lifecycle-archive",
-      source: { lifecycle: { minAgeDays: 30, archiveStrategy: "copy" } },
+      source: { role: "asset", lifecycle: { minAgeDays: 30, archiveStrategy: "copy" } },
     });
 
     const cold = path.join(env.sourceRoot, "cache", "cold.jpg");
@@ -529,7 +529,7 @@ describe("tiered pipeline", () => {
     await utimes(cold, old, old);
 
     const coldResult = mustProcess(
-      await env.pipeline.process(cold, { sourceContext: { entryClass: "cache" } }),
+      await env.pipeline.process(cold, { sourceContext: { entryClass: "asset" } }),
     );
     expect(coldResult.tier).toBe(2);
     expect(coldResult.plan.strategy).toBe("copy");
@@ -538,7 +538,7 @@ describe("tiered pipeline", () => {
     await expect(stat(coldResult.targetPath as string)).resolves.toBeTruthy();
 
     const hotResult = mustProcess(
-      await env.pipeline.process(hot, { sourceContext: { entryClass: "cache" } }),
+      await env.pipeline.process(hot, { sourceContext: { entryClass: "asset" } }),
     );
     expect(hotResult.tier).toBe(0);
     expect(hotResult.plan.strategy).toBe("index-only");

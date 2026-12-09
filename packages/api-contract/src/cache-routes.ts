@@ -1,0 +1,67 @@
+import {
+  CacheAuditQuerySchema,
+  CacheAuditReportSchema,
+  CacheQuarantineRequestSchema,
+  CacheQuarantineResponseSchema,
+  CacheReleaseRequestSchema,
+  CacheReleaseResponseSchema,
+  CacheStageRequestSchema,
+  CacheStageResultSchema,
+  CacheStatusQuerySchema,
+  CacheStatusResponseSchema,
+} from "./cache.js";
+import type { RouteContract } from "./routes.js";
+
+/** L2 cache governance HTTP surface, kept separate from the core route table. */
+export const CACHE_ROUTES = [
+  {
+    method: "GET",
+    path: "/api/v1/cache/audit",
+    operationId: "auditCaches",
+    tag: "Cache",
+    summary: "Scan enabled L2 caches and return a read-only cleanup manifest",
+    auth: "bearer",
+    query: CacheAuditQuerySchema,
+    response: CacheAuditReportSchema,
+  },
+  {
+    method: "POST",
+    path: "/api/v1/cache/stage",
+    operationId: "stageCacheCleanup",
+    tag: "Cache",
+    summary: "Move cold cache candidates into _Trash/cache-observation (dryRun defaults to true)",
+    auth: "bearer",
+    body: CacheStageRequestSchema,
+    response: CacheStageResultSchema,
+  },
+  {
+    method: "GET",
+    path: "/api/v1/cache/status",
+    operationId: "getCacheStatus",
+    tag: "Cache",
+    summary: "List cache observation windows, due batches and staging-directory health",
+    auth: "bearer",
+    query: CacheStatusQuerySchema,
+    response: CacheStatusResponseSchema,
+  },
+  {
+    method: "POST",
+    path: "/api/v1/cache/release",
+    operationId: "releaseCacheObservation",
+    tag: "Cache",
+    summary: "Permanently release one expired observation after explicit confirmation",
+    auth: "bearer",
+    body: CacheReleaseRequestSchema,
+    response: CacheReleaseResponseSchema,
+  },
+  {
+    method: "POST",
+    path: "/api/v1/cache/quarantine",
+    operationId: "quarantineCacheFile",
+    tag: "Cache",
+    summary: "SHA-256 verify one confirmed cache file and move it into the observation trash",
+    auth: "bearer",
+    body: CacheQuarantineRequestSchema,
+    response: CacheQuarantineResponseSchema,
+  },
+] as const satisfies readonly RouteContract[];

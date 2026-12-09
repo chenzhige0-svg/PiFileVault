@@ -29,6 +29,7 @@ const MUTATING_TOOLS = new Set([
   "propose_rule",
   "promote_rules",
   "stage_cache_cleanup",
+  "release_cache_observation",
 ]);
 
 export interface L3ToolResult {

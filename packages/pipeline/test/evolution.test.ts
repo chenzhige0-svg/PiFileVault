@@ -109,6 +109,7 @@ describe("rule evolution loop", () => {
     env = await createTestEnvironment(tempDir, {
       kind: "l2",
       strategy: "copy",
+      source: { adapter: "third-party", role: "asset" },
       router: financeRouter(),
     });
     await mkdir(env.config.configDir, { recursive: true });

@@ -7,8 +7,6 @@ import type {
   ConcreteSourceStrategy,
   FeedbackEvent,
   OperationRecord,
-  SourceContext,
-  SourceStrategy,
   TransactionRecord,
 } from "@pifv/shared";
 import { ignoreExpectedError, isInsideRoot, isSafeRelativePath, toPosixPath } from "@pifv/shared";
@@ -34,6 +32,7 @@ import {
   uniqueDestinationPath,
   uniqueDirectoryDestinationPath,
 } from "./paths.js";
+import { writeZipArchive } from "./zip-archive.js";
 
 export interface FileExecutorOptions {
   ledger: Ledger;
@@ -46,102 +45,22 @@ export interface FileExecutorOptions {
   trashDirName?: string;
 }
 
-export interface ExecuteFileRequest {
-  sourcePath: string;
-  targetPath: string;
-  strategy: SourceStrategy;
-  /** Whether the primary item is a regular file or an atomic directory. */
-  entryType?: "file" | "directory";
-  /** Companion sibling files/directories (e.g. `<page>_files/` alongside `<page>.html`). */
-  companionPaths?: string[];
-  /** Optional fallback when a hardlink cannot be created (e.g. C:/D:). */
-  hardlinkFallback?: "fail" | "copy";
-  txId?: string;
-  dryRun?: boolean;
-  sourceId?: string;
-  adapterId?: string;
-  confidence?: number;
-  ruleId?: string;
-  notes?: string;
-  mime?: string;
-  category?: string;
-  tags?: string[];
-  summary?: string;
-  originalName?: string;
-  router?: TransactionRecord["router"];
-  textPreview?: string;
-  sourceContext?: SourceContext;
-  targetDir?: string;
-  suggestedDir?: string;
-  suggestedName?: string;
-  review?: boolean;
-  /**
-   * Hash computed earlier in the pipeline. Supplying it avoids a second full
-   * read; the move/copy/hardlink verification still re-hashes the destination.
-   */
-  sourceSha256?: string;
-  /** Size/mtime observed when `sourceSha256` was computed. */
-  sourceSize?: number;
-  sourceMtimeMs?: number;
-  tier?: 0 | 1 | 1.5 | 2;
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheReadTokens?: number;
-  costUsd?: number;
-  toolCalls?: number;
-  latencyMs?: number;
-}
-
-export interface ExecuteResult {
-  record: TransactionRecord;
-  targetPath: string | null;
-  dryRun: boolean;
-}
-
-export interface UndoOptions {
-  /** Recorded with every undo feedback event. */
-  reason?: string;
-}
-
-export interface UndoResult {
-  record: TransactionRecord;
-  restored: string[];
-  trashed: string[];
-  feedback: FeedbackEvent[];
-}
-
-export interface QuarantineCacheFileRequest {
-  sourcePath: string;
-  /**
-   * Must be the literal `true`. Quarantine is an explicit, user-confirmed
-   * action; the pipeline never stages cache files on its own.
-   */
-  confirmed: true;
-  sourceId?: string;
-  adapterId?: string;
-  reason?: string;
-  /** When present, the file must already be classified as a cache entry. */
-  sourceContext?: SourceContext;
-  /** Hash observed by the caller (for example after review approval). */
-  expectedSha256?: string;
-  expectedSize?: number;
-  sourceMtimeMs?: number;
-  /** Observation window before the staged copy may be released. */
-  observationDays?: number;
-  /** Directory under `_Trash`; defaults to `cache-observation`. */
-  observationDirName?: string;
-  dryRun?: boolean;
-  txId?: string;
-}
-
-export interface QuarantineCacheFileResult {
-  record: TransactionRecord;
-  /** Final trash path (or the planned path in dry-run). */
-  trashPath: string | null;
-  hash: string;
-  releaseAfter: number;
-  dryRun: boolean;
-}
+import type {
+  ExecuteFileRequest,
+  ExecuteResult,
+  QuarantineCacheFileRequest,
+  QuarantineCacheFileResult,
+  UndoOptions,
+  UndoResult,
+} from "./executor-types.js";
+export type {
+  ExecuteFileRequest,
+  ExecuteResult,
+  QuarantineCacheFileRequest,
+  QuarantineCacheFileResult,
+  UndoOptions,
+  UndoResult,
+} from "./executor-types.js";
 
 function newTxId(): string {
   return `tx_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
@@ -292,6 +211,13 @@ export class FileExecutor {
       );
     }
     const strategy = request.strategy;
+    const isZip = strategy === "zip";
+    if (isZip && entryType === "directory") {
+      throw new FsGuardError("INVALID_PATH", "zip archiving is only supported for file entries");
+    }
+    if (isZip && path.extname(targetResolved).toLowerCase() !== ".zip") {
+      throw new FsGuardError("INVALID_PATH", "zip archive targets must end with .zip");
+    }
     if (entryType === "directory" && strategy === "hardlink") {
       throw new FsGuardError("INVALID_PATH", "hardlink strategy is not supported for directory entries");
     }
@@ -302,8 +228,9 @@ export class FileExecutor {
         ? await uniqueDirectoryDestinationPath(targetResolved)
         : await uniqueDestinationPath(targetResolved);
 
-    const primaryOpType =
-      entryType === "directory"
+    const primaryOpType = isZip
+      ? "copy"
+      : entryType === "directory"
         ? isIndexOnly
           ? "index"
           : strategy === "copy"
@@ -339,6 +266,7 @@ export class FileExecutor {
     const seenCompanions = new Set<string>([sourceResolved]);
 
     for (const rawCompanion of request.companionPaths ?? []) {
+      if (isZip) break;
       const companionResolved = assertInsideRoots(rawCompanion, this.allowedSourceRoots, "companion source");
       if (seenCompanions.has(companionResolved)) continue;
       seenCompanions.add(companionResolved);
@@ -407,6 +335,8 @@ export class FileExecutor {
       ...(request.category ? { category: request.category } : {}),
       ...(request.tags?.length ? { tags: request.tags } : {}),
       ...(request.summary ? { summary: request.summary } : {}),
+      ...(request.displayTitle ? { displayTitle: request.displayTitle } : {}),
+      ...(request.project ? { project: request.project } : {}),
       ...(request.originalName ? { originalName: request.originalName } : {}),
       ...(request.mime ? { mime: request.mime } : {}),
       ...(request.router ? { router: request.router } : {}),
@@ -463,6 +393,17 @@ export class FileExecutor {
       const opHashBefore = op.hashBefore;
       if (!opHashBefore) {
         throw new FsGuardError("OP_FAILED", `Missing source hash for operation ${op.seq}`);
+      }
+      if (isZip) {
+        const zipped = await writeZipArchive(srcPath, desiredPath);
+        if (zipped.sourceSha256 !== opHashBefore) {
+          throw new FsGuardError(
+            "SOURCE_CHANGED",
+            `Source changed while creating the ZIP archive: ${srcPath}`,
+          );
+        }
+        this.recordMutation(zipped.destination);
+        return { dstPath: zipped.destination, hashAfter: zipped.sha256 };
       }
       if (op.type === "move") {
         const moved = await moveFileVerified(srcPath, desiredPath, opHashBefore);
@@ -544,19 +485,35 @@ export class FileExecutor {
       });
 
       if (!request.review) {
+        const storedHash = isZip ? (appliedOps[0]?.hashAfter ?? hashBefore) : hashBefore;
+        const storedSize =
+          isZip && finalPath
+            ? await stat(finalPath).then(
+                (info) => info.size,
+                () => sourceSizeBytes,
+              )
+            : sourceSizeBytes;
         this.ledger.recordFile({
           path: finalPath ?? sourceResolved,
-          sha256: hashBefore,
-          size: sourceSizeBytes,
-          mime: request.mime ?? (entryType === "directory" ? "inode/directory" : "application/octet-stream"),
-          ext: entryType === "directory" ? "" : path.extname(sourceResolved).toLowerCase(),
+          sha256: storedHash,
+          size: storedSize,
+          mime:
+            request.mime ??
+            (isZip
+              ? "application/zip"
+              : entryType === "directory"
+                ? "inode/directory"
+                : "application/octet-stream"),
+          ext: isZip ? ".zip" : entryType === "directory" ? "" : path.extname(sourceResolved).toLowerCase(),
           txId,
           ...(request.sourceId ? { sourceId: request.sourceId } : {}),
-          sourcePath: sourceResolved,
+          sourcePath: request.originalSourcePath ?? sourceResolved,
           ...(request.sourceContext ? { sourceContext: request.sourceContext } : {}),
           ...(request.category ? { category: request.category } : {}),
           ...(request.tags?.length ? { tags: request.tags } : {}),
           ...(request.summary ? { summary: request.summary } : {}),
+          ...(request.displayTitle ? { displayTitle: request.displayTitle } : {}),
+          ...(request.project ? { project: request.project } : {}),
           ...(request.originalName ? { originalName: request.originalName } : {}),
         });
       }
@@ -961,6 +918,10 @@ export class FileExecutor {
       kind: "undo",
       txId: record.txId,
       ...(record.sourceId ? { sourceId: record.sourceId } : {}),
+      ...(record.sourceContext?.software ? { software: record.sourceContext.software } : {}),
+      ...(record.sourceContext?.channelOrProject
+        ? { channelOrProject: record.sourceContext.channelOrProject }
+        : {}),
       fileName,
       fileExt,
       mime,

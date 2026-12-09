@@ -13,6 +13,7 @@ import {
 import { watch } from "chokidar";
 
 import { describeEntry, type SourceAdapter } from "./adapters/index.js";
+import { sourceWatchSignature } from "./signature.js";
 import { waitForDirStable, waitForStable } from "./stability.js";
 
 export interface WatcherSource {
@@ -52,17 +53,6 @@ export interface WatcherHandle {
 
 interface InFlightFile {
   dirty: boolean;
-}
-
-function sourceWatchSignature(source: SourcePolicy): string {
-  return JSON.stringify({
-    root: path.resolve(source.root),
-    kind: source.kind,
-    strategy: source.strategy,
-    maxDepth: source.maxDepth,
-    ignoreExtensions: source.ignoreExtensions,
-    ignoreNamePatterns: source.ignoreNamePatterns,
-  });
 }
 
 function asError(value: unknown): Error {

@@ -47,6 +47,7 @@ import {
 import { Command } from "commander";
 
 import { buildCopilotLaunch, runCopilot } from "./copilot.js";
+import { startMaintenanceLoops } from "./maintenance-loop.js";
 
 interface GlobalOptions {
   configDir?: string;
@@ -553,39 +554,15 @@ program
       },
     });
 
-    let retryRunning = false;
-    const runRetrySweep = async (): Promise<void> => {
-      if (retryRunning || abort.signal.aborted) return;
-      retryRunning = true;
-      try {
-        const retried = await runtime.pipeline.retryDueTasks({
-          dryRun: local.dryRun || config.agent.dryRun,
-          signal: abort.signal,
-        });
-        for (const item of retried) {
-          if (item.status === "retried" && item.result) {
-            console.log(`[retry] ${item.path}`);
-            printPipelineResult(item.result);
-          } else if (item.status === "failed" && item.error) {
-            console.error(`[retry] ${item.sourceId}:${item.path}: ${item.error}`);
-          }
-        }
-      } catch (error) {
-        if (!abort.signal.aborted) {
-          console.error(`[retry] ${error instanceof Error ? error.message : String(error)}`);
-        }
-      } finally {
-        retryRunning = false;
-      }
-    };
-    const retryIntervalMs = Math.max(1_000, Math.min(5_000, config.agent.watcher.pollIntervalMs * 4));
-    const retryTimer = setInterval(() => {
-      void runRetrySweep();
-    }, retryIntervalMs);
-    retryTimer.unref();
-    setTimeout(() => {
-      void runRetrySweep();
-    }, 500).unref();
+    const maintenance = startMaintenanceLoops({
+      runtime,
+      config,
+      dryRun: local.dryRun || config.agent.dryRun,
+      signal: abort.signal,
+      log: (message) => console.log(message),
+      error: (message) => console.error(message),
+      onProcessed: printPipelineResult,
+    });
 
     console.log(
       `Watching ${handle.watchedRoots.length} source(s) with router=${options.router ?? config.agent.router.mode}:`,
@@ -604,7 +581,7 @@ program
       process.once("SIGTERM", shutdown);
     });
 
-    clearInterval(retryTimer);
+    maintenance.close();
     await configActivityWatcher.close();
     await vaultActivityWatcher.close();
     await handle.close();
@@ -1038,7 +1015,7 @@ cache
     const runtime = await createRuntime(config, { routerMode: "mock" });
     try {
       const policy = config.agent.cacheGovernance;
-      const observationDays = source.cacheGovernance?.softDeleteObservationDays ?? policy.observationDays;
+      const observationDays = source.cacheGovernance?.observationDays ?? policy.observationDays;
       const result = await runtime.executor.quarantineCacheFile({
         sourcePath,
         confirmed: true,

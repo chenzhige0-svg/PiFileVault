@@ -28,7 +28,8 @@ export interface RouterSourcePolicy {
   software?: string;
   lifecycle?: {
     minAgeDays: number;
-    archiveStrategy: "copy" | "hardlink";
+    archiveStrategy: "copy" | "hardlink" | "zip";
+    archiveGrouping?: "none" | "month" | "project";
   };
   hardlinkFallback?: "fail" | "copy";
 }

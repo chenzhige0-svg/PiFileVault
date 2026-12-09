@@ -20,6 +20,9 @@ export const RouterDecisionSchema = z.object({
   strategy: z.enum(["move", "copy", "hardlink", "index-only"]).optional(),
   reasons: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
+  displayTitle: z.string().min(1).max(200).nullish(),
+  project: z.string().min(1).max(160).nullish(),
+  summary: z.string().min(1).max(500).nullish(),
 });
 
 export type RouterDecision = z.infer<typeof RouterDecisionSchema>;
@@ -45,6 +48,9 @@ export function planFromDecision(input: RouterInput, raw: unknown): ActionPlan {
     strategy: decision.strategy ?? "move",
     reasons: decision.reasons ?? ["pi sdk semantic decision"],
     tags: decision.tags ?? [],
+    ...(decision.displayTitle ? { displayTitle: decision.displayTitle } : {}),
+    ...(decision.project ? { project: decision.project } : {}),
+    ...(decision.summary ? { summary: decision.summary } : {}),
     review: false,
     router: "pi",
   };

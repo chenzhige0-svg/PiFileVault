@@ -66,6 +66,47 @@ describe("correction recall", () => {
     expect(recent[0]?.fileName).toBe("screenshot.png");
   });
 
+  it("ranks provenance-matching corrections above bare extension matches", async () => {
+    ledger = await Ledger.open(":memory:", "auto");
+    ledger.recordFeedback({
+      kind: "manual_move",
+      fileName: "uncategorized.pdf",
+      fileExt: ".pdf",
+      mime: "application/pdf",
+      software: "WeChat",
+      channelOrProject: "BrandX",
+      predictedDir: "Workspace/Documents/PDF",
+      correctedDir: "Workspace/Career/BrandX",
+      correctedPath: "D:\\PiFileVault\\Workspace\\Career\\BrandX\\uncategorized.pdf",
+      category: "Career",
+    });
+    ledger.recordFeedback({
+      kind: "manual_move",
+      fileName: "other.pdf",
+      fileExt: ".pdf",
+      mime: "application/pdf",
+      software: "Snipaste",
+      channelOrProject: "Screenshots",
+      predictedDir: "Workspace/Documents/PDF",
+      correctedDir: "Workspace/Media/Images",
+      category: "Media",
+    });
+
+    const matched = ledger.recallFeedback(
+      {
+        name: "uncategorized.pdf",
+        ext: ".pdf",
+        software: "wechat",
+        channelOrProject: "brandx",
+      },
+      5,
+    );
+    // The exact provenance match is ranked first even though the shared
+    // extension would otherwise tie both corrections.
+    expect(matched[0]?.correctedDir).toBe("Workspace/Career/BrandX");
+    expect(matched[0]?.software).toBe("WeChat");
+  });
+
   it("stores overrides as positive samples for rule promotion", async () => {
     ledger = await Ledger.open(":memory:", "auto");
     for (const name of ["invoice-2026.pdf", "invoice-2027.pdf"]) {

@@ -289,12 +289,14 @@ export class ReviewService {
           ? sanitizeResolvedName(record.suggestedName, originalName, sourceExtension)
           : originalName;
 
+    const originalSourcePath = record.operations.find((entry) => entry.srcPath)?.srcPath;
     let targetPath = currentPath;
     let newTxId: string | undefined;
     if (desiredDir) {
       const target = joinUnderRoot(this.config.agent.sandbox.root, `${desiredDir}/${resolvedName}`);
       const result = await this.executor.execute({
         sourcePath: currentPath,
+        ...(originalSourcePath ? { originalSourcePath } : {}),
         targetPath: target,
         strategy: "move",
         entryType,
@@ -310,6 +312,9 @@ export class ReviewService {
         originalName,
         router: record.router ?? "fallback",
         ...(record.textPreview ? { textPreview: record.textPreview } : {}),
+        ...(record.sourceContext ? { sourceContext: record.sourceContext } : {}),
+        ...(record.displayTitle ? { displayTitle: record.displayTitle } : {}),
+        ...(record.project ? { project: record.project } : {}),
         targetDir: desiredDir,
         suggestedDir: desiredDir,
         review: false,
@@ -331,6 +336,11 @@ export class ReviewService {
       fileExt: path.extname(originalName).toLowerCase(),
       mime,
       ...(operation?.hashBefore ? { sha256: operation.hashBefore } : {}),
+      ...(record.sourceId ? { sourceId: record.sourceId } : {}),
+      ...(record.sourceContext?.software ? { software: record.sourceContext.software } : {}),
+      ...(record.sourceContext?.channelOrProject
+        ? { channelOrProject: record.sourceContext.channelOrProject }
+        : {}),
       predictedDir,
       predictedPath,
       correctedDir,

@@ -4,7 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { FsGuardError, initSandbox } from "@pifv/fs-guard";
-import { CacheGovernanceService, createL2Fixtures, createRuntime } from "@pifv/pipeline";
+import {
+  CacheGovernanceService,
+  CachePatrolService,
+  ContextAssembler,
+  createL2Fixtures,
+  createRuntime,
+} from "@pifv/pipeline";
 import { loadProjectConfig } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -213,6 +219,22 @@ describe("L2 cache governance", () => {
     );
     expect(locked?.disposition).toBe("locked");
     expect(report.manifest.candidates.some((entry) => entry.path.endsWith("holiday-cold.jpg"))).toBe(false);
+  });
+
+  it("patrols cache bloat and exposes the advisory in the L3 prompt", async () => {
+    const activeEnv = must(env, "env");
+    const patrol = new CachePatrolService({
+      config: activeEnv.config,
+      cache: service,
+      ledger: activeEnv.ledger,
+    });
+    const report = await patrol.patrol({ bloatThresholdBytes: 1 });
+    expect(report.alerts.some((alert) => alert.kind === "bloat")).toBe(true);
+
+    const assembler = new ContextAssembler(activeEnv.config, activeEnv.ledger);
+    const snapshot = await assembler.snapshot({ maxDirectorySamples: 0 });
+    expect(snapshot.cache?.bloat.length).toBeGreaterThan(0);
+    expect(assembler.renderSystemPrompt(snapshot)).toContain("CACHE GOVERNANCE");
   });
 });
 

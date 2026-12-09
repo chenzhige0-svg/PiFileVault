@@ -108,14 +108,13 @@ sources:
     #     minAgeDays: 30
     #     archiveStrategy: hardlink
     #   hardlinkFallback: copy   # Windows C:/D: cross-volume safety
+    # Per-source overrides use the same names and units as
+    # agent.cacheGovernance; omitted fields inherit the agent values verbatim.
     cacheGovernance:
-      bloatWarnThresholdMb: 2048
-      coldCacheDays: 30
-      softDeleteObservationDays: 7
+      coldAfterDays: 30
+      observationDays: 7
+      bloatThresholdBytes: 2147483648
     hardlinkFallback: fail
-    # Cold files above this aggregate size are reported as bloated for this
-    # source. Omit to use cacheGovernance.bloatThresholdBytes.
-    # bloatThresholdBytes: 536870912
     ignoreExtensions:
       - .db
       - .db-shm
@@ -156,6 +155,16 @@ sources:
     strategy: index-only
     maxDepth: 6
 
+  # L2: set PIFV_OBSIDIAN_VAULT to the vault root in the test shell.
+  - id: l2-obsidian
+    kind: l2
+    enabled: true
+    adapter: knowledge-vault
+    software: Obsidian
+    root: "%PIFV_OBSIDIAN_VAULT%"
+    includeExtensions:
+      - .md
+
   # L2: Snipaste / OBS / Jianying / CapCut export folders. Project folder names
   # and name-adjacent .json/.info.json sidecars become prompt evidence; the
   # router only renames low-information names such as 未命名/export/timestamp.
@@ -167,6 +176,60 @@ sources:
     root: 'D:\PiFileVault\_Fixtures\app-export'
     strategy: copy
     maxDepth: 4
+
+  # L2: DingTalk desktop. Layouts:
+  #   <account>/File/YYYY-MM/<file>
+  #   <account>/YYYY-MM/<file>
+  #   DingTalk Files/<org>/<chat>/<file>
+  # Image/Video/Voice/Emoji/Update are cache; config and databases are protected.
+  - id: l2-dingtalk
+    kind: l2
+    enabled: false
+    adapter: dingtalk
+    software: DingTalk
+    root: 'D:\PiFileVault\_Fixtures\dingtalk'
+    # strategy/role/maxDepth default to copy/mixed/6.
+    cacheGovernance:
+      coldAfterDays: 30
+      observationDays: 7
+
+  # L2: Feishu / Lark. Layouts:
+  #   <tenant>/<chat>/<file>
+  #   <tenant>/File/YYYY-MM/<file>
+  #   attachments/<chat>/<file>
+  # sdk_storage/GPUCache/ttnet are disposable; databases are protected.
+  - id: l2-feishu
+    kind: l2
+    enabled: false
+    adapter: feishu
+    software: Feishu
+    root: 'D:\PiFileVault\_Fixtures\feishu'
+
+  # L2: QQ classic and QQNT. Layouts:
+  #   <qq>/FileRecv/YYYY-MM/<file>
+  #   <qq>/Image/C2C/<group>/<file>
+  #   <qq>/nt_qq/nt_data/File/<group>/<file>
+  # FileRecv/File are assets; Pic/Ptt/Emoji are cache; nt_db is protected.
+  - id: l2-qq
+    kind: l2
+    enabled: false
+    adapter: qq
+    software: QQ
+    root: 'D:\PiFileVault\_Fixtures\qq'
+
+  # L2: reference readers (Zotero/ZotFile/Attanger, Readwise, RSS exports).
+  # Index-only is enforced: attachments never leave the library.
+  #   storage/<8-char-key>/<attachment>
+  #   <collection>/<document>.md
+  #   feeds/<feed>/YYYY-MM-DD-<slug>.md
+  # Markdown frontmatter (title/author/date/source) becomes searchable context.
+  - id: l2-reader
+    kind: l2
+    enabled: false
+    adapter: reader
+    software: Reader
+    root: 'D:\PiFileVault\_Fixtures\reader'
+    # strategy defaults to index-only; maxDepth defaults to 8.
 
   # L2: pure consumption caches (browser / Electron / render / update). This
   # source is audit-only: the normal pipeline skips every cache entry, and

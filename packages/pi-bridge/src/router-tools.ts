@@ -20,6 +20,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
 import { ROUTER_SUBMIT_TOOL } from "./router-tool-names.js";
+import { SubmitPlanSchema } from "./submit-plan-schema.js";
 import { scopedRouterContext, type RouterToolContext } from "./router-roots.js";
 
 const MAX_TEXT_BYTES = 512 * 1024;
@@ -741,6 +742,9 @@ export interface SubmitPlanParameters {
   strategy?: "move" | "copy" | "hardlink" | "index-only";
   reasons?: string[];
   tags?: string[];
+  displayTitle?: string;
+  project?: string;
+  summary?: string;
 }
 
 export interface PiToolDefinition<TParams extends TSchema = TSchema> {
@@ -784,6 +788,9 @@ export function normalizeSubmittedPlan(params: SubmitPlanParameters): SubmitPlan
   }
   const category = params.category.trim();
   if (!category) throw new Error("category must not be empty.");
+  const displayTitle = params.displayTitle?.trim();
+  const project = params.project?.trim();
+  const summary = params.summary?.trim();
   return {
     targetDir,
     ...(targetName ? { targetName } : {}),
@@ -793,6 +800,9 @@ export function normalizeSubmittedPlan(params: SubmitPlanParameters): SubmitPlan
     strategy: params.strategy ?? "move",
     reasons: params.reasons ?? [],
     tags: params.tags ?? [],
+    ...(displayTitle ? { displayTitle } : {}),
+    ...(project ? { project } : {}),
+    ...(summary ? { summary } : {}),
   };
 }
 
@@ -859,35 +869,6 @@ const ProbeFileSchema = Type.Object({
 });
 type ProbeFileArgs = Static<typeof ProbeFileSchema>;
 
-const SubmitPlanSchema = Type.Object({
-  targetDir: Type.String({
-    minLength: 1,
-    maxLength: 400,
-    description: "Forward-slash relative destination directory, for example Workspace/Documents/PDF",
-  }),
-  targetName: Type.Optional(
-    Type.String({
-      minLength: 1,
-      maxLength: 200,
-      description: "Optional new bare file name; keep the original extension",
-    }),
-  ),
-  category: Type.String({ minLength: 1, maxLength: 200 }),
-  confidence: Type.Number({ minimum: 0, maximum: 1 }),
-  isNewDir: Type.Optional(
-    Type.Boolean({ description: "True only when targetDir does not exist and you propose creating it" }),
-  ),
-  strategy: Type.Optional(
-    Type.Union(
-      [Type.Literal("move"), Type.Literal("copy"), Type.Literal("hardlink"), Type.Literal("index-only")],
-      {
-        description: "Advisory; the pipeline enforces the source policy",
-      },
-    ),
-  ),
-  reasons: Type.Optional(Type.Array(Type.String({ maxLength: 500 }), { maxItems: 12 })),
-  tags: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 20 })),
-});
 type SubmitPlanArgs = Static<typeof SubmitPlanSchema>;
 
 export interface RouterToolFactoryHooks {

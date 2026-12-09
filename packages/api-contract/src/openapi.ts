@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+import {
+  CacheAuditReportSchema,
+  CacheQuarantineResponseSchema,
+  CacheReleaseResponseSchema,
+  CacheStageResultSchema,
+  CacheStatusResponseSchema,
+} from "./cache.js";
 import { ApiFailureSchema, ApiSuccessSchema, PaginationSchema } from "./envelope.js";
 import { ApiErrorCodeSchema, ApiErrorDetailSchema } from "./errors.js";
 import { CopilotApprovalRequestSchema, CopilotStreamEventSchema, ServerEventSchema } from "./events.js";
@@ -78,6 +85,11 @@ const NAMED_COMPONENT_SCHEMAS: Record<string, z.ZodTypeAny> = {
   JobRecord: JobRecordSchema,
   ReviewItem: ReviewItemSchema,
   VaultTreeNode: VaultTreeNodeSchema,
+  CacheAuditReport: CacheAuditReportSchema,
+  CacheStageResult: CacheStageResultSchema,
+  CacheStatusResponse: CacheStatusResponseSchema,
+  CacheReleaseResponse: CacheReleaseResponseSchema,
+  CacheQuarantineResponse: CacheQuarantineResponseSchema,
 };
 
 function sanitizeJsonSchema(

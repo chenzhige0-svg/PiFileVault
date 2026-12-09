@@ -68,7 +68,7 @@ function main() {
   );
   const formatFiles = changed.filter(
     (file) =>
-      /\.(?:ts|tsx|js|mjs|cjs|json|md|yaml|yml)$/.test(file) &&
+      /\.(?:ts|tsx|js|mjs|cjs|json)$/.test(file) &&
       file !== "pnpm-lock.yaml" &&
       !file.endsWith(".d.ts") &&
       !file.startsWith("workers/") &&

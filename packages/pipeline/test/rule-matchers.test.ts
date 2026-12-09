@@ -58,3 +58,37 @@ describe("rule matcher extensions", () => {
     expect(plan?.strategy).toBe("copy");
   });
 });
+
+describe("rule matcher source context", () => {
+  const contextualRule: RuleConfig = {
+    id: "wechat-project-media",
+    enabled: true,
+    match: {
+      extensions: [".mp4"],
+      sourceSoftware: ["wechat"],
+      sourceProjects: ["BrandX"],
+    },
+    action: {
+      category: "Media",
+      targetDir: "Workspace/Media/Video",
+      renameTemplate: "{project}_{software}_{date}_{name}",
+      confidence: 1,
+    },
+  };
+
+  it("matches software/project clues and renders them into the target name", () => {
+    const matcher = new RuleMatcher([contextualRule]);
+    const profile = profileFor("未命名.mp4", {
+      mime: "video/mp4",
+      sourceContext: {
+        software: "WeChat",
+        channelOrProject: "BrandX",
+        entryClass: "asset",
+      },
+    });
+    const plan = matcher.match(profile, "copy", "wechat");
+    expect(plan?.ruleId).toBe(contextualRule.id);
+    expect(plan?.targetName).toBe("BrandX_WeChat_2026-12-07_未命名.mp4");
+    expect(matcher.match(profileFor("未命名.mp4"), "copy", "wechat")).toBeUndefined();
+  });
+});

@@ -1,4 +1,5 @@
 import type { FileEvent } from "@pifv/shared";
+import { DEFAULT_CACHE_PATROL, DEFAULT_LIFECYCLE_SWEEP } from "@pifv/shared";
 import type { PipelineRuntime } from "@pifv/pipeline";
 import { startSandboxMonitor, type SandboxMonitorHandle } from "@pifv/pipeline";
 import { createAdapter, startWatcher, type WatcherHandle, type WatcherSource } from "@pifv/watcher";
@@ -32,6 +33,10 @@ export class WatcherController {
   private watcher?: WatcherHandle;
   private monitor?: SandboxMonitorHandle;
   private retryTimer?: NodeJS.Timeout;
+  private lifecycleTimer?: NodeJS.Timeout;
+  private cachePatrolTimer?: NodeJS.Timeout;
+  private lifecycleRunning = false;
+  private cachePatrolRunning = false;
   private startedAt?: number;
   private processedCount = 0;
   private failedCount = 0;
@@ -116,6 +121,24 @@ export class WatcherController {
     }, this.retryIntervalMs);
     this.retryTimer.unref();
 
+    const sweepConfig = runtime.config.agent.watcher.lifecycleSweep ?? DEFAULT_LIFECYCLE_SWEEP;
+    if (sweepConfig.enabled && runtime.lifecycleSweep.lifecycleSources().length > 0) {
+      const intervalMs = Math.max(5 * 60_000, sweepConfig.intervalMinutes * 60_000);
+      this.lifecycleTimer = setInterval(() => {
+        void this.drainLifecycleSweep(sweepConfig.maxFiles);
+      }, intervalMs);
+      this.lifecycleTimer.unref();
+    }
+
+    const patrolConfig = runtime.config.agent.watcher.cachePatrol ?? DEFAULT_CACHE_PATROL;
+    if (patrolConfig.enabled) {
+      const intervalMs = Math.max(5 * 60_000, patrolConfig.intervalMinutes * 60_000);
+      this.cachePatrolTimer = setInterval(() => {
+        void this.drainCachePatrol(patrolConfig.warnDays);
+      }, intervalMs);
+      this.cachePatrolTimer.unref();
+    }
+
     this.events.publish({
       type: "watcher.started",
       payload: {
@@ -131,6 +154,14 @@ export class WatcherController {
     if (this.retryTimer) {
       clearInterval(this.retryTimer);
       this.retryTimer = undefined;
+    }
+    if (this.lifecycleTimer) {
+      clearInterval(this.lifecycleTimer);
+      this.lifecycleTimer = undefined;
+    }
+    if (this.cachePatrolTimer) {
+      clearInterval(this.cachePatrolTimer);
+      this.cachePatrolTimer = undefined;
     }
     const watcher = this.watcher;
     const monitor = this.monitor;
@@ -245,6 +276,70 @@ export class WatcherController {
       this.reportError(error, "retry-drain");
     } finally {
       this.draining = false;
+    }
+  }
+
+  private async drainLifecycleSweep(maxFiles: number): Promise<void> {
+    if (this.lifecycleRunning || !this.watcher) return;
+    this.lifecycleRunning = true;
+    try {
+      const runtime = this.getRuntime();
+      const report = await runtime.lifecycleSweep.sweep({
+        dryRun: this.dryRun,
+        maxFiles,
+      });
+      if (report.archived > 0 || report.observed > 0 || report.failed > 0 || report.truncated) {
+        this.events.publish({
+          type: "lifecycle.swept",
+          payload: {
+            dryRun: report.dryRun,
+            archived: report.archived,
+            observed: report.observed,
+            skipped: report.skipped,
+            failed: report.failed,
+            truncated: report.truncated,
+          },
+        });
+      }
+      for (const outcome of report.outcomes) {
+        if (outcome.status !== "failed") continue;
+        this.reportError(new Error(outcome.reason ?? "lifecycle sweep failed"), `lifecycle:${outcome.path}`);
+      }
+    } catch (error) {
+      this.reportError(error, "lifecycle-sweep");
+    } finally {
+      this.lifecycleRunning = false;
+    }
+  }
+
+  private async drainCachePatrol(warnDays: number): Promise<void> {
+    if (this.cachePatrolRunning || !this.watcher) return;
+    this.cachePatrolRunning = true;
+    try {
+      const runtime = this.getRuntime();
+      const report = await runtime.cachePatrol.patrol({ warnDays });
+      if (report.alerts.length === 0) return;
+      this.events.publish({
+        type: "cache.alert",
+        payload: {
+          generatedAt: report.generatedAt,
+          checkedSources: report.checkedSources,
+          alerts: report.alerts.map((alert) => ({
+            kind: alert.kind,
+            message: alert.message,
+            ...(alert.sourceId ? { sourceId: alert.sourceId } : {}),
+            ...(alert.txId ? { txId: alert.txId } : {}),
+            ...(alert.files !== undefined ? { files: alert.files } : {}),
+            ...(alert.bytes !== undefined ? { bytes: alert.bytes } : {}),
+            ...(alert.overByBytes !== undefined ? { overByBytes: alert.overByBytes } : {}),
+            ...(alert.releaseAfter !== undefined ? { releaseAfter: alert.releaseAfter } : {}),
+          })),
+        },
+      });
+    } catch (error) {
+      this.reportError(error, "cache-patrol");
+    } finally {
+      this.cachePatrolRunning = false;
     }
   }
 

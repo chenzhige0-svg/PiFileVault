@@ -56,6 +56,10 @@ export class LearningService {
         path: profile.path,
         ...(profile.textPreview ? { textPreview: profile.textPreview } : {}),
         ...(sourceId ? { sourceId } : {}),
+        ...(profile.sourceContext?.software ? { software: profile.sourceContext.software } : {}),
+        ...(profile.sourceContext?.channelOrProject
+          ? { channelOrProject: profile.sourceContext.channelOrProject }
+          : {}),
       },
       this.config.agent.learning.feedbackRecallLimit,
     );

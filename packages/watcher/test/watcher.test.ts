@@ -207,7 +207,7 @@ describe("L2 entry classification and context", () => {
       }),
     );
     const old = Date.now() - 45 * 86_400_000;
-    const file = path.join(tempDir, "old-contract.pdf");
+    const file = path.join(tempDir, "FileStorage", "File", "2025-08", "old-contract.pdf");
 
     const cold = adapter.evaluateLifecycle(file, { mtimeMs: old });
     expect(cold.state).toBe("cold");

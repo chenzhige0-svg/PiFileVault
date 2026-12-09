@@ -80,6 +80,7 @@ import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { z } from "zod";
 
+import { registerCacheRoutes } from "./cache-routes.js";
 import { mapError, ServerError } from "./errors.js";
 import type { ServerHost } from "./host.js";
 import { applyStoredPlan, createPlan } from "./plans.js";
@@ -111,7 +112,6 @@ let openApiCache: ReturnType<typeof buildOpenApiDocument> | undefined;
 function requestId(): string {
   return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
-
 function ok<T>(c: Context<AppEnv>, data: T, status = 200) {
   return c.json(
     {
@@ -123,7 +123,6 @@ function ok<T>(c: Context<AppEnv>, data: T, status = 200) {
     status as 200,
   );
 }
-
 function fail(
   c: Pick<Context<AppEnv>, "get" | "json">,
   status: number,
@@ -145,7 +144,6 @@ function fail(
     status as 400,
   );
 }
-
 async function parseBody<T extends z.ZodTypeAny>(c: Context<AppEnv>, schema: T): Promise<z.infer<T>> {
   let raw: unknown;
   const text = await c.req.text();
@@ -1232,6 +1230,8 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     await host.reload({ taxonomy: true });
     return ok(c, { file: result.file, content: result.content });
   });
+
+  registerCacheRoutes(app, host);
 
   // -------------------------------------------------------------------------
   // Skills & Copilot

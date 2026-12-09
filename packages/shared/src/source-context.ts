@@ -5,7 +5,7 @@ import type {
   SourceLifecycleSnapshot,
   SourcePolicy,
 } from "./schemas.js";
-import { DEFAULT_CACHE_GOVERNANCE, DEFAULT_SOURCE_LIFECYCLE } from "./schemas.js";
+import { DEFAULT_SOURCE_CACHE_GOVERNANCE, DEFAULT_SOURCE_LIFECYCLE } from "./schemas.js";
 
 const DAY_MS = 86_400_000;
 
@@ -36,7 +36,8 @@ export function evaluateSourceLifecycle(
 ): SourceLifecycleSnapshot {
   const now = input.now ?? Date.now();
   const ageDays = roundAge(ageInDays(input.mtimeMs, now));
-  const governance = policy.cacheGovernance ?? DEFAULT_CACHE_GOVERNANCE;
+  const coldAfterDays =
+    policy.cacheGovernance?.coldAfterDays ?? DEFAULT_SOURCE_CACHE_GOVERNANCE.coldAfterDays;
   const lifecycle = policy.lifecycle ?? DEFAULT_SOURCE_LIFECYCLE;
   const archiveStrategy = lifecycle.archiveStrategy;
   const minAgeDays = lifecycle.minAgeDays;
@@ -47,6 +48,18 @@ export function evaluateSourceLifecycle(
       ageDays,
       strategy: "index-only",
       reason: "protected entries are filtered before archival",
+    };
+  }
+
+  // Cache entries are never archival candidates. lifecycle-archive applies to
+  // assets only; a mixed source must still index its cache in place.
+  if (input.entryClass === "cache" && policy.role !== "asset") {
+    return {
+      state: ageDays >= coldAfterDays ? "cold" : "hot",
+      ageDays,
+      strategy: "index-only",
+      minAgeDays: coldAfterDays,
+      reason: "cache entries are observed in place; lifecycle-archive applies only to assets",
     };
   }
 
@@ -61,16 +74,6 @@ export function evaluateSourceLifecycle(
       reason: cold
         ? `older than lifecycle.minAgeDays (${minAgeDays}d); archive via ${archiveStrategy}`
         : `younger than lifecycle.minAgeDays (${minAgeDays}d); keep in place`,
-    };
-  }
-
-  if (input.entryClass === "cache") {
-    return {
-      state: ageDays >= governance.coldCacheDays ? "cold" : "hot",
-      ageDays,
-      strategy: "index-only",
-      minAgeDays: governance.coldCacheDays,
-      reason: "cache entries are observed in place unless the source uses lifecycle-archive",
     };
   }
 
@@ -93,10 +96,10 @@ export function resolveSourceStrategy(policy: SourcePolicy, context?: SourceCont
 
   if (policy.kind === "l2") {
     if (entryClass === "protected") return "index-only";
+    if (entryClass === "cache" && policy.role !== "asset") return "index-only";
     if (policy.strategy === "lifecycle-archive") {
       return context?.lifecycle?.strategy ?? evaluateSourceLifecycle(policy, { entryClass }).strategy;
     }
-    if (entryClass === "cache" && policy.role !== "asset") return "index-only";
     if (policy.strategy === "move") return "copy";
     return policy.strategy;
   }

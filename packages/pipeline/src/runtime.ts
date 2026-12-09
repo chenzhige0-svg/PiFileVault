@@ -5,9 +5,11 @@ import { FileExecutor, Ledger } from "@pifv/fs-guard";
 import { MockRouter, PiRuntimeHost, type SemanticRouter } from "@pifv/pi-bridge";
 
 import { CacheGovernanceService } from "./cache-governance.js";
+import { CachePatrolService } from "./cache-patrol.js";
 import { ContextAssembler } from "./context.js";
 import { ExtractorClient } from "./extractor.js";
 import { LearningService } from "./learning.js";
+import { LifecycleSweepService } from "./lifecycle-sweep.js";
 import { FilePipeline, type ConfigReloadEvent } from "./pipeline.js";
 import { RuleEvolutionService } from "./evolution.js";
 import { VaultReconciler } from "./reconcile.js";
@@ -26,6 +28,8 @@ export interface PipelineRuntime {
   review: ReviewService;
   reconciler: VaultReconciler;
   cache: CacheGovernanceService;
+  cachePatrol: CachePatrolService;
+  lifecycleSweep: LifecycleSweepService;
   pipeline: FilePipeline;
   close: () => Promise<void>;
 }
@@ -107,6 +111,8 @@ export async function createRuntime(
     context,
     ...(options.onReload ? { onReload: options.onReload } : {}),
   });
+  const cachePatrol = new CachePatrolService({ config, cache, ledger });
+  const lifecycleSweep = new LifecycleSweepService({ config, ledger, pipeline });
 
   return {
     config,
@@ -121,6 +127,8 @@ export async function createRuntime(
     review,
     reconciler,
     cache,
+    cachePatrol,
+    lifecycleSweep,
     pipeline,
     close: async () => {
       await router.close?.();

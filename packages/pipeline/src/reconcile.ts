@@ -1,5 +1,5 @@
 import { watch, type FSWatcher } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -15,9 +15,11 @@ import { pathExists, sha256File, type FileExecutor, type FileIndexRow, type Ledg
 
 import type { LearningService, PromotedRule } from "./learning.js";
 import { mimeFromFileName } from "./mime.js";
+import { pruneL2DeadLinks } from "./reconcile-l2.js";
+import { collectFilesUnder, pathKey } from "./reconcile-fs.js";
 
 export interface ReconcileChange {
-  kind: "review_moved" | "workspace_moved" | "review_trashed" | "index_pruned";
+  kind: "review_moved" | "workspace_moved" | "review_trashed" | "index_pruned" | "source_pruned";
   from: string;
   to?: string;
   txId?: string;
@@ -27,39 +29,6 @@ export interface ReconcileReport {
   dryRun: boolean;
   changes: ReconcileChange[];
   promoted: PromotedRule[];
-}
-
-function pathKey(value: string): string {
-  const resolved = path.resolve(value);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-async function collectFilesUnder(rootDir: string, maxFiles = 50_000): Promise<string[]> {
-  const results: string[] = [];
-  if (!(await pathExists(rootDir))) return results;
-  const queue = [path.resolve(rootDir)];
-
-  let current: string | undefined;
-  while (results.length < maxFiles && (current = queue.shift()) !== undefined) {
-    let entries;
-    try {
-      entries = await readdir(current, { withFileTypes: true });
-    } catch (readError) {
-      ignoreExpectedError(readError);
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        queue.push(full);
-      } else if (entry.isFile()) {
-        results.push(full);
-        if (results.length >= maxFiles) break;
-      }
-    }
-  }
-  return results;
 }
 
 /**
@@ -117,10 +86,22 @@ export class VaultReconciler {
     const trashRoot = joinUnderRoot(sandboxRoot, this.config.agent.sandbox.trashDir);
 
     const indexedFiles = this.ledger.listFilesForReconciliation(50_000);
+    const indexOnlySources = this.config.sources.sources.filter(
+      (source) => source.enabled && source.kind === "l2" && source.strategy === "index-only",
+    );
     const knownWorkspaceKeys = new Set<string>();
     const missingFiles: FileIndexRow[] = [];
+    const missingSourceFiles: FileIndexRow[] = [];
 
     for (const row of indexedFiles) {
+      const owningSource = indexOnlySources
+        .filter((source) => isInsideRoot(source.root, row.path))
+        .sort((left, right) => path.resolve(right.root).length - path.resolve(left.root).length)[0];
+      if (owningSource) {
+        if (await pathExists(row.path)) continue;
+        missingSourceFiles.push(row);
+        continue;
+      }
       if (!isInsideRoot(workspaceRoot, row.path)) continue;
       knownWorkspaceKeys.add(pathKey(row.path));
       if (!(await pathExists(row.path))) {
@@ -148,7 +129,7 @@ export class VaultReconciler {
       missingReviews.push({ tx, currentPath, hash });
     }
 
-    if (missingReviews.length === 0 && missingFiles.length === 0) {
+    if (missingReviews.length === 0 && missingFiles.length === 0 && missingSourceFiles.length === 0) {
       return { dryRun, changes: [], promoted: [] };
     }
 
@@ -221,6 +202,12 @@ export class VaultReconciler {
             kind: "manual_move",
             txId: reviewHit.tx.txId,
             ...(reviewHit.tx.sourceId ? { sourceId: reviewHit.tx.sourceId } : {}),
+            ...(reviewHit.tx.sourceContext?.software
+              ? { software: reviewHit.tx.sourceContext.software }
+              : {}),
+            ...(reviewHit.tx.sourceContext?.channelOrProject
+              ? { channelOrProject: reviewHit.tx.sourceContext.channelOrProject }
+              : {}),
             fileName: originalName,
             fileExt: path.extname(originalName).toLowerCase(),
             mime,
@@ -264,6 +251,10 @@ export class VaultReconciler {
               kind: "manual_move",
               ...(fileHit.lastTxId ? { txId: fileHit.lastTxId } : {}),
               ...(fileHit.sourceId ? { sourceId: fileHit.sourceId } : {}),
+              ...(fileHit.sourceContext?.software ? { software: fileHit.sourceContext.software } : {}),
+              ...(fileHit.sourceContext?.channelOrProject
+                ? { channelOrProject: fileHit.sourceContext.channelOrProject }
+                : {}),
               fileName: fileHit.originalName ?? path.basename(found.path),
               fileExt: path.extname(found.path).toLowerCase(),
               mime: fileHit.mime,
@@ -334,6 +325,14 @@ export class VaultReconciler {
         ...(row.lastTxId ? { txId: row.lastTxId } : {}),
       });
     }
+
+    await pruneL2DeadLinks({
+      ledger: this.ledger,
+      indexOnlySources,
+      missingSourceFiles,
+      dryRun,
+      changes,
+    });
 
     let promoted: PromotedRule[] = [];
     if (!dryRun && recordedLearnableFeedback && options.promote !== false) {

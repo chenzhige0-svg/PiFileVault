@@ -28,7 +28,15 @@ import {
   writeTrashObservationManifest,
   type Ledger,
 } from "@pifv/fs-guard";
-import { createAdapter, type SourceAdapter } from "@pifv/watcher";
+import { createAdapter, inferSoftware, type SourceAdapter } from "@pifv/watcher";
+
+import {
+  emptySubtypeSummary,
+  mergeSubtypeSummary,
+  summarizeEntries,
+  summarizeReport,
+  summarizeSoftware,
+} from "./cache-summary.js";
 
 const DAY_MS = 86_400_000;
 
@@ -300,6 +308,45 @@ const MEDIA_DIRS = new Set([
   "音频",
   "表情",
 ]);
+const RENDER_CACHE_DIRS = new Set([
+  "gpucache",
+  "gpu cache",
+  "gpu_cache",
+  "shadercache",
+  "shader cache",
+  "shader_cache",
+  "grshadercache",
+  "dawncache",
+  "dawngraphitecache",
+  "graphitedawncache",
+  "code cache",
+  "code_cache",
+  "vm cache",
+]);
+const OFFLINE_CACHE_DIRS = new Set([
+  "cachestorage",
+  "cache storage",
+  "cache_storage",
+  "service worker",
+  "serviceworker",
+  "scriptcache",
+  "offline",
+  "offline cache",
+  "offline_cache",
+]);
+const APP_CACHE_DIRS = new Set([
+  "cache",
+  "caches",
+  "cache2",
+  "cache_data",
+  "cache-data",
+  "cacheddata",
+  "appcache",
+  "application cache",
+  "application_cache",
+  "browsercache",
+  "browser cache",
+]);
 const LOG_DIRS = new Set(["log", "logs", "crash", "crashes", "crashdumps", "diagnostics", "日志"]);
 const DOCUMENT_DIRS = new Set([
   "document",
@@ -427,32 +474,12 @@ function classifySubtype(fileName: string, relativePath: string): CacheSubtype {
   }
   if (hasSegment(directories, AVATAR_DIRS) || /^avatar[_. -]/i.test(fileName)) return "avatars";
   if (hasSegment(directories, MEDIA_DIRS) || MEDIA_EXTENSIONS.has(extension)) return "media-cache";
+  if (hasSegment(directories, RENDER_CACHE_DIRS)) return "render-cache";
+  if (hasSegment(directories, OFFLINE_CACHE_DIRS)) return "offline-cache";
+  if (hasSegment(directories, APP_CACHE_DIRS)) return "app-cache";
   if (LOG_EXTENSIONS.has(extension) || hasSegment(directories, LOG_DIRS)) return "logs";
   if (DOCUMENT_EXTENSIONS.has(extension) || hasSegment(directories, DOCUMENT_DIRS)) return "documents";
   return "other";
-}
-
-function emptySubtypeSummary(subtype: CacheSubtype, thresholdBytes: number): CacheSubtypeSummary {
-  return {
-    subtype,
-    files: 0,
-    bytes: 0,
-    hotFiles: 0,
-    warmFiles: 0,
-    coldFiles: 0,
-    hotBytes: 0,
-    warmBytes: 0,
-    coldBytes: 0,
-    releasableFiles: 0,
-    releasableBytes: 0,
-    keepFiles: 0,
-    protectedFiles: 0,
-    lockedFiles: 0,
-    temporaryFiles: 0,
-    overThreshold: false,
-    thresholdBytes,
-    overByBytes: 0,
-  };
 }
 
 function isExcludedDisposition(disposition: CacheDisposition): boolean {
@@ -558,7 +585,7 @@ export class CacheGovernanceService {
       this.policy.observationDays,
       ...this.config.sources.sources
         .filter((source) => selectedSourceIds.has(source.id))
-        .map((source) => source.cacheGovernance?.softDeleteObservationDays ?? 0),
+        .map((source) => source.cacheGovernance?.observationDays ?? 0),
     );
     const releaseAfter = now + observationDays * DAY_MS;
     const checkLocked = options.checkLocked ?? this.defaultCheckLocked;
@@ -950,15 +977,11 @@ export class CacheGovernanceService {
       const thresholdBytes =
         options.bloatThresholdBytes !== undefined
           ? configuredThreshold
-          : (source.bloatThresholdBytes ??
-            (source.cacheGovernance
-              ? source.cacheGovernance.bloatWarnThresholdMb * 1024 * 1024
-              : undefined) ??
-            configuredThreshold);
-      const sourceColdAfterDays = source.cacheGovernance?.coldCacheDays ?? policy.coldAfterDays;
+          : (source.cacheGovernance?.bloatThresholdBytes ?? configuredThreshold);
+      const sourceColdAfterDays = source.cacheGovernance?.coldAfterDays ?? policy.coldAfterDays;
       const sourceAudit: CacheSourceAudit = {
         sourceId: source.id,
-        software: source.software ?? source.id,
+        software: inferSoftware(source) ?? source.id,
         adapter: source.adapter,
         strategy: source.strategy,
         enabled: source.enabled,
@@ -1113,9 +1136,11 @@ export class CacheGovernanceService {
     },
     sourceAudit: CacheSourceAudit,
   ): Promise<void> {
-    const queue: Array<{ directory: string; depth: number }> = [{ directory: source.root, depth: 0 }];
+    const queue: Array<{ directory: string; depth: number; protectedDir?: string }> = [
+      { directory: source.root, depth: 0 },
+    ];
 
-    let current: { directory: string; depth: number } | undefined;
+    let current: { directory: string; depth: number; protectedDir?: string } | undefined;
     while ((current = queue.shift()) !== undefined) {
       let directoryEntries;
       try {
@@ -1140,15 +1165,26 @@ export class CacheGovernanceService {
           continue;
         }
         if (directoryEntry.isDirectory()) {
+          if (directoryEntry.name.startsWith(".")) continue;
+          // Adapter/policy protected directories (e.g. WeChat `db_storage`)
+          // are still reported, but every file inside is marked protected and
+          // never staged.
+          const protectedDir = context.adapter.isIgnoredDirectoryName(directoryEntry.name)
+            ? directoryEntry.name
+            : current.protectedDir;
           if (current.depth < source.maxDepth) {
-            queue.push({ directory: fullPath, depth: current.depth + 1 });
+            queue.push({
+              directory: fullPath,
+              depth: current.depth + 1,
+              ...(protectedDir ? { protectedDir } : {}),
+            });
           }
           continue;
         }
         if (!directoryEntry.isFile()) continue;
 
         context.addScanned();
-        const entry = await this.auditFile(source, fullPath, context);
+        const entry = await this.auditFile(source, fullPath, context, current.protectedDir);
         if (entry) context.onEntry(entry);
       }
     }
@@ -1166,7 +1202,7 @@ export class CacheGovernanceService {
         path: fullPath,
         relativePath,
         sourceId: source.id,
-        software: source.software ?? source.id,
+        software: inferSoftware(source) ?? source.id,
         subtype: "other",
         sizeBytes: info.size,
         mtimeMs: info.mtimeMs,
@@ -1194,6 +1230,7 @@ export class CacheGovernanceService {
       stagingSubtypes: Set<CacheSubtype>;
       checkLocked: (filePath: string) => Promise<boolean | null>;
     },
+    protectedDir?: string,
   ): Promise<CacheEntryAudit | undefined> {
     let info;
     try {
@@ -1215,7 +1252,10 @@ export class CacheGovernanceService {
 
     let disposition: CacheDisposition;
     let reason: string;
-    if (subtype === "temporary") {
+    if (protectedDir) {
+      disposition = "protected";
+      reason = `inside adapter-protected directory "${protectedDir}"`;
+    } else if (subtype === "temporary") {
       disposition = "temporary";
       reason = "temporary or download-in-progress file";
     } else if (classification.kind === "protected" && isSafetyProtection(classification.reason)) {
@@ -1247,7 +1287,7 @@ export class CacheGovernanceService {
       path: fullPath,
       relativePath,
       sourceId: source.id,
-      software: source.software ?? source.id,
+      software: inferSoftware(source) ?? source.id,
       subtype,
       sizeBytes: info.size,
       mtimeMs: info.mtimeMs,
@@ -1282,10 +1322,15 @@ export class CacheGovernanceService {
   private applyCompanionProtection(entries: CacheEntryAudit[]): void {
     const byPath = new Map(entries.map((entry) => [normalizePath(entry.path), entry]));
     const groups = new Map<string, CacheEntryAudit[]>();
+    const compoundSuffixes = [".info.json", ".metadata.json", ".meta.json"];
     for (const entry of entries) {
       const extension = extensionOf(entry.path);
       if (!SIDECAR_EXTENSIONS.has(extension)) continue;
-      const key = normalizePath(entry.path.slice(0, -extension.length));
+      const lower = entry.path.toLowerCase();
+      const compound = compoundSuffixes.find((suffix) => lower.endsWith(suffix));
+      const key = normalizePath(
+        compound ? entry.path.slice(0, -compound.length) : entry.path.slice(0, -extension.length),
+      );
       const group = groups.get(key) ?? [];
       group.push(entry);
       groups.set(key, group);
@@ -1426,126 +1471,4 @@ function uniqueStrings(values: string[]): string[] {
 function normalizePath(value: string): string {
   const resolved = path.resolve(value);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-function summarizeEntries(
-  entries: CacheEntryAudit[],
-  thresholdBytes: number,
-): {
-  subtypes: CacheSubtypeSummary[];
-  files: number;
-  bytes: number;
-  overThreshold: boolean;
-  overByBytes: number;
-} {
-  const counters = new Map<CacheSubtype, CacheSubtypeSummary>();
-  for (const subtype of CACHE_SUBTYPES) {
-    counters.set(subtype, emptySubtypeSummary(subtype, thresholdBytes));
-  }
-  for (const entry of entries) {
-    const summary = counters.get(entry.subtype);
-    if (!summary) continue;
-    summary.files += 1;
-    summary.bytes += entry.sizeBytes;
-    if (entry.temperature === "hot") {
-      summary.hotFiles += 1;
-      summary.hotBytes += entry.sizeBytes;
-    } else if (entry.temperature === "warm") {
-      summary.warmFiles += 1;
-      summary.warmBytes += entry.sizeBytes;
-    } else {
-      summary.coldFiles += 1;
-      summary.coldBytes += entry.sizeBytes;
-    }
-    if (entry.disposition === "release") {
-      summary.releasableFiles += 1;
-      summary.releasableBytes += entry.sizeBytes;
-    } else if (entry.disposition === "keep") summary.keepFiles += 1;
-    else if (entry.disposition === "protected") summary.protectedFiles += 1;
-    else if (entry.disposition === "locked") summary.lockedFiles += 1;
-    else if (entry.disposition === "temporary") summary.temporaryFiles += 1;
-  }
-  const subtypes = [...counters.values()];
-  for (const summary of subtypes) {
-    summary.overThreshold = summary.bytes >= summary.thresholdBytes && summary.bytes > 0;
-    summary.overByBytes = Math.max(0, summary.bytes - summary.thresholdBytes);
-  }
-  const files = entries.length;
-  const bytes = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0);
-  return {
-    subtypes,
-    files,
-    bytes,
-    overThreshold: bytes >= thresholdBytes && bytes > 0,
-    overByBytes: Math.max(0, bytes - thresholdBytes),
-  };
-}
-
-function summarizeSoftware(sources: CacheSourceAudit[], thresholdBytes: number): CacheSoftwareSummary[] {
-  const groups = new Map<string, CacheSourceAudit[]>();
-  for (const source of sources) {
-    const group = groups.get(source.software) ?? [];
-    group.push(source);
-    groups.set(source.software, group);
-  }
-  const result: CacheSoftwareSummary[] = [];
-  for (const [software, group] of groups) {
-    const entries = group.flatMap((source) => source.entries);
-    const rollup = summarizeEntries(entries, thresholdBytes);
-    result.push({
-      software,
-      sourceIds: group.map((source) => source.sourceId),
-      thresholdBytes,
-      files: rollup.files,
-      bytes: rollup.bytes,
-      releasableFiles: rollup.subtypes.reduce((sum, subtype) => sum + subtype.releasableFiles, 0),
-      releasableBytes: rollup.subtypes.reduce((sum, subtype) => sum + subtype.releasableBytes, 0),
-      overThreshold: rollup.overThreshold,
-      overByBytes: rollup.overByBytes,
-      subtypes: rollup.subtypes,
-    });
-  }
-  return result.sort((left, right) => right.bytes - left.bytes);
-}
-
-function mergeSubtypeSummary(target: CacheSubtypeSummary, source: CacheSubtypeSummary): void {
-  target.files += source.files;
-  target.bytes += source.bytes;
-  target.hotFiles += source.hotFiles;
-  target.warmFiles += source.warmFiles;
-  target.coldFiles += source.coldFiles;
-  target.hotBytes += source.hotBytes;
-  target.warmBytes += source.warmBytes;
-  target.coldBytes += source.coldBytes;
-  target.releasableFiles += source.releasableFiles;
-  target.releasableBytes += source.releasableBytes;
-  target.keepFiles += source.keepFiles;
-  target.protectedFiles += source.protectedFiles;
-  target.lockedFiles += source.lockedFiles;
-  target.temporaryFiles += source.temporaryFiles;
-}
-
-function summarizeReport(
-  sources: CacheSourceAudit[],
-  subtypes: CacheSubtypeSummary[],
-  candidates: CacheEntryAudit[],
-  softwareCount: number,
-): CacheAuditSummary {
-  const entries = sources.flatMap((source) => source.entries);
-  return {
-    sources: sources.length,
-    l2Sources: sources.length,
-    software: softwareCount,
-    files: entries.length,
-    bytes: entries.reduce((sum, entry) => sum + entry.sizeBytes, 0),
-    releasableFiles: candidates.length,
-    releasableBytes: candidates.reduce((sum, entry) => sum + entry.sizeBytes, 0),
-    keptFiles: entries.filter((entry) => entry.disposition === "keep").length,
-    protectedFiles: entries.filter((entry) => entry.disposition === "protected").length,
-    lockedFiles: entries.filter((entry) => entry.disposition === "locked").length,
-    temporaryFiles: entries.filter((entry) => entry.disposition === "temporary").length,
-    bloatedSources: sources.filter((source) => source.overThreshold).length,
-    bloatedSubtypes: subtypes.filter((subtype) => subtype.overThreshold).length,
-    subtypes,
-  };
 }

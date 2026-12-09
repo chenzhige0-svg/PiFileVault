@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -17,6 +17,7 @@ import {
   type PiSessionStats,
   type RouterInput,
 } from "../src/index.js";
+import { buildRouterScope } from "../src/router-scope.js";
 
 function input(name = "doc.pdf"): RouterInput {
   return {
@@ -324,6 +325,53 @@ describe("PiRuntimeHost", () => {
 
       await expect(withRouterRoots([root], () => readTextFile(insideFile))).resolves.toContain("inside root");
       await expect(withRouterRoots([root], () => readTextFile(outsideFile))).rejects.toThrow(/outside/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("lets pi read adapter-vetted directory records inside the source root", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pifv-host-records-"));
+    const outside = await mkdtemp(path.join(os.tmpdir(), "pifv-host-records-outside-"));
+    try {
+      const projectDir = path.join(root, "BrandX");
+      await mkdir(projectDir, { recursive: true });
+      const file = path.join(projectDir, "clip.mp4");
+      const record = path.join(projectDir, "draft_meta_info.json");
+      const outsideRecord = path.join(outside, "manifest.json");
+      await writeFile(file, "video", "utf8");
+      await writeFile(record, "{}", "utf8");
+      await writeFile(outsideRecord, "{}", "utf8");
+
+      const base = input("clip.mp4");
+      const scope = buildRouterScope(
+        {
+          ...base,
+          profile: {
+            ...base.profile,
+            path: file,
+            name: "clip.mp4",
+            ext: ".mp4",
+            mime: "video/mp4",
+            sourceContext: {
+              companionFiles: [record, outsideRecord],
+              entryClass: "asset",
+            },
+          },
+          sourcePolicy: {
+            id: "app-export",
+            kind: "l2",
+            adapter: "app-export",
+            strategy: "copy",
+            role: "asset",
+            root,
+          },
+        },
+        [root],
+      );
+      expect(scope.readableFiles).toContain(path.resolve(record));
+      expect(scope.readableFiles).not.toContain(path.resolve(outsideRecord));
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });

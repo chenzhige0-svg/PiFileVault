@@ -26,6 +26,22 @@ import {
 
 import { FsGuardError } from "../errors.js";
 import { openDatabase, type OpenedDatabase, type SqlValue, type SqliteDriverName } from "./driver.js";
+import { BASE_SCHEMA } from "./schema.js";
+import { migrateFileUniqueness } from "./migrate-files.js";
+import {
+  getSourceFingerprint,
+  listCachePatrol,
+  listSourceFingerprints,
+  markSourceFingerprintMissing,
+  PROVENANCE_SCHEMA,
+  recordCachePatrol,
+  recordSourceFingerprint,
+  type CachePatrolInput,
+  type CachePatrolRecord,
+  type SourceFingerprintInput,
+  type SourceFingerprintRecord,
+  type SourceFingerprintStatus,
+} from "./provenance.js";
 
 export interface FileIndexRow {
   id: number;
@@ -37,6 +53,8 @@ export interface FileIndexRow {
   category?: string;
   tags: string[];
   summary?: string;
+  displayTitle?: string;
+  project?: string;
   originalName?: string;
   firstSeenAt: number;
   lastSeenAt: number;
@@ -59,6 +77,8 @@ interface FileRow {
   category: string | null;
   tags: string | null;
   summary: string | null;
+  display_title: string | null;
+  project: string | null;
   original_name: string | null;
   first_seen_at: number;
   last_seen_at: number;
@@ -96,6 +116,8 @@ interface TransactionRow {
   category: string | null;
   tags: string | null;
   summary: string | null;
+  display_title: string | null;
+  project: string | null;
   original_name: string | null;
   mime: string | null;
   router: TransactionRecord["router"] | null;
@@ -141,6 +163,8 @@ interface FeedbackRow {
   file_name: string;
   file_ext: string;
   mime: string;
+  software: string | null;
+  channel_or_project: string | null;
   size: number | null;
   sha256: string | null;
   predicted_dir: string | null;
@@ -304,6 +328,8 @@ export interface FileSourceSummary {
 export interface LedgerArchiveSearchResult {
   path: string;
   originalName?: string;
+  displayTitle?: string;
+  project?: string;
   ext: string;
   mime: string;
   category?: string;
@@ -320,6 +346,8 @@ export interface FileMetadata {
   category?: string;
   tags?: string[];
   summary?: string;
+  displayTitle?: string;
+  project?: string;
   originalName?: string;
   sourceId?: string;
   sourcePath?: string;
@@ -335,6 +363,14 @@ export interface LedgerStats {
   feedback: number;
   preferences: number;
 }
+
+export type {
+  CachePatrolInput,
+  CachePatrolRecord,
+  SourceFingerprintInput,
+  SourceFingerprintRecord,
+  SourceFingerprintStatus,
+} from "./provenance.js";
 
 export interface QueueStats {
   pending: number;
@@ -361,6 +397,8 @@ export interface FeedbackInput {
   fileName: string;
   fileExt?: string;
   mime?: string;
+  software?: string;
+  channelOrProject?: string;
   size?: number;
   sha256?: string;
   predictedDir?: string;
@@ -378,153 +416,6 @@ export interface FeedbackInput {
    */
   learnable?: boolean;
 }
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS files (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  path TEXT NOT NULL,
-  sha256 TEXT NOT NULL,
-  size INTEGER NOT NULL,
-  mime TEXT NOT NULL,
-  ext TEXT NOT NULL,
-  category TEXT,
-  tags TEXT,
-  summary TEXT,
-  original_name TEXT,
-  first_seen_at INTEGER NOT NULL,
-  last_seen_at INTEGER NOT NULL,
-  last_tx_id TEXT,
-  source_id TEXT,
-  source_path TEXT,
-  source_context TEXT,
-  UNIQUE(sha256, size)
-);
-CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
-CREATE INDEX IF NOT EXISTS idx_files_ext ON files(ext);
-
-CREATE TABLE IF NOT EXISTS transactions (
-  tx_id TEXT PRIMARY KEY,
-  created_at INTEGER NOT NULL,
-  status TEXT NOT NULL,
-  dry_run INTEGER NOT NULL DEFAULT 0,
-  source_id TEXT,
-  adapter_id TEXT,
-  confidence REAL,
-  rule_id TEXT,
-  notes TEXT,
-  category TEXT,
-  tags TEXT,
-  summary TEXT,
-  original_name TEXT,
-  mime TEXT,
-  router TEXT,
-  text_preview TEXT,
-  source_context TEXT,
-  target_dir TEXT,
-  suggested_dir TEXT,
-  suggested_name TEXT,
-  review INTEGER NOT NULL DEFAULT 0,
-  resolved_at INTEGER,
-  resolution TEXT,
-  resolution_tx_id TEXT,
-  undone_at INTEGER,
-  tier REAL,
-  input_tokens INTEGER,
-  output_tokens INTEGER,
-  cache_read_tokens INTEGER,
-  cost_usd REAL,
-  tool_calls INTEGER,
-  latency_ms INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS operations_log (
-  tx_id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  op_type TEXT NOT NULL,
-  strategy TEXT NOT NULL,
-  status TEXT NOT NULL,
-  src_path TEXT,
-  dst_path TEXT,
-  hash_before TEXT,
-  hash_after TEXT,
-  error TEXT,
-  created_at INTEGER NOT NULL,
-  PRIMARY KEY (tx_id, seq),
-  FOREIGN KEY (tx_id) REFERENCES transactions(tx_id)
-);
-CREATE INDEX IF NOT EXISTS idx_operations_tx ON operations_log(tx_id);
-
-CREATE TABLE IF NOT EXISTS task_queue (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  path TEXT NOT NULL,
-  source_id TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'pending',
-  attempts INTEGER NOT NULL DEFAULT 0,
-  last_error TEXT,
-  next_retry_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  UNIQUE(path, source_id)
-);
-CREATE INDEX IF NOT EXISTS idx_task_queue_status ON task_queue(status);
-
-CREATE TABLE IF NOT EXISTS feedback_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  created_at INTEGER NOT NULL,
-  kind TEXT NOT NULL,
-  tx_id TEXT,
-  source_id TEXT,
-  file_name TEXT NOT NULL,
-  file_ext TEXT NOT NULL,
-  mime TEXT NOT NULL,
-  size INTEGER,
-  sha256 TEXT,
-  predicted_dir TEXT,
-  predicted_path TEXT,
-  corrected_dir TEXT,
-  corrected_path TEXT,
-  category TEXT,
-  tags TEXT,
-  summary TEXT,
-  reason TEXT,
-  retracted_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_feedback_tx ON feedback_events(tx_id);
-CREATE INDEX IF NOT EXISTS idx_feedback_ext ON feedback_events(file_ext);
-CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback_events(created_at);
-
-CREATE TABLE IF NOT EXISTS preferences (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  signature TEXT NOT NULL UNIQUE,
-  file_ext TEXT NOT NULL,
-  mime TEXT NOT NULL,
-  corrected_dir TEXT NOT NULL,
-  category TEXT,
-  sample_count INTEGER NOT NULL DEFAULT 1,
-  first_seen_at INTEGER NOT NULL,
-  last_seen_at INTEGER NOT NULL,
-  proposed_at INTEGER,
-  last_evaluated_count INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_preferences_promotable ON preferences(proposed_at, sample_count);
-
-CREATE TABLE IF NOT EXISTS cache_observations (
-  tx_id TEXT PRIMARY KEY,
-  source_ids TEXT NOT NULL,
-  observation_dir TEXT NOT NULL,
-  manifest_path TEXT,
-  created_at INTEGER NOT NULL,
-  release_after INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'observing',
-  file_count INTEGER NOT NULL DEFAULT 0,
-  total_bytes INTEGER NOT NULL DEFAULT 0,
-  released_at INTEGER,
-  restored_at INTEGER,
-  notes TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_cache_observations_status
-  ON cache_observations(status, release_after);
-`;
 
 export type LedgerDriverOption = "auto" | "better-sqlite3" | "node-sqlite";
 
@@ -570,8 +461,10 @@ export class Ledger {
     this.connection.exec("PRAGMA synchronous = NORMAL;");
     this.connection.exec("PRAGMA busy_timeout = 5000;");
     this.connection.exec("PRAGMA foreign_keys = ON;");
-    this.connection.exec(SCHEMA);
+    this.connection.exec(BASE_SCHEMA);
+    this.connection.exec(PROVENANCE_SCHEMA);
     this.migrateColumns();
+    migrateFileUniqueness(this.connection);
     this.createCorrectionsView();
     this.setupFilesFts();
   }
@@ -581,7 +474,12 @@ export class Ledger {
       const existing = this.connection.prepare("PRAGMA table_info(files_fts)").all() as Array<{
         name?: string;
       }>;
-      if (existing.length > 0 && !existing.some((row) => row.name === "source_context")) {
+      if (
+        existing.length > 0 &&
+        !["source_context", "display_title", "project"].every((column) =>
+          existing.some((row) => row.name === column),
+        )
+      ) {
         // The FTS table is derived data; rebuilding it is cheaper and safer
         // than pretending an old schema can match the new columns.
         this.connection.exec("DROP TABLE files_fts");
@@ -591,6 +489,8 @@ export class Ledger {
           file_id UNINDEXED,
           path,
           original_name,
+          display_title,
+          project,
           category,
           tags,
           summary,
@@ -599,10 +499,12 @@ export class Ledger {
         );
       `);
       this.connection.exec(`
-        INSERT INTO files_fts (file_id, path, original_name, category, tags, summary, source_context)
+        INSERT INTO files_fts (file_id, path, original_name, display_title, project, category, tags, summary, source_context)
         SELECT f.id,
                COALESCE(f.path, ''),
                COALESCE(f.original_name, ''),
+               COALESCE(f.display_title, ''),
+               COALESCE(f.project, ''),
                COALESCE(f.category, ''),
                COALESCE(f.tags, ''),
                COALESCE(f.summary, ''),
@@ -659,6 +561,8 @@ export class Ledger {
       ["category", "TEXT"],
       ["tags", "TEXT"],
       ["summary", "TEXT"],
+      ["display_title", "TEXT"],
+      ["project", "TEXT"],
       ["original_name", "TEXT"],
       ["source_id", "TEXT"],
       ["source_path", "TEXT"],
@@ -671,6 +575,8 @@ export class Ledger {
       ["category", "TEXT"],
       ["tags", "TEXT"],
       ["summary", "TEXT"],
+      ["display_title", "TEXT"],
+      ["project", "TEXT"],
       ["original_name", "TEXT"],
       ["mime", "TEXT"],
       ["router", "TEXT"],
@@ -695,6 +601,8 @@ export class Ledger {
 
     this.ensureColumn("feedback_events", "retracted_at", "INTEGER");
     this.ensureColumn("feedback_events", "source_id", "TEXT");
+    this.ensureColumn("feedback_events", "software", "TEXT");
+    this.ensureColumn("feedback_events", "channel_or_project", "TEXT");
     this.ensureColumn("preferences", "last_evaluated_count", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("task_queue", "next_retry_at", "INTEGER");
     this.connection.exec(
@@ -751,12 +659,13 @@ export class Ledger {
       this.connection
         .prepare(
           `INSERT INTO files
-             (path, sha256, size, mime, ext, category, tags, summary, original_name,
-              source_id, source_path, source_context,
+             (path, sha256, size, mime, ext, category, tags, summary, display_title, project,
+              original_name, source_id, source_path, source_context,
               first_seen_at, last_seen_at, last_tx_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(sha256, size) DO UPDATE SET
-             path = excluded.path,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(path) DO UPDATE SET
+             sha256 = excluded.sha256,
+             size = excluded.size,
              mime = excluded.mime,
              ext = excluded.ext,
              last_seen_at = excluded.last_seen_at,
@@ -764,6 +673,8 @@ export class Ledger {
              category = COALESCE(excluded.category, files.category),
              tags = COALESCE(excluded.tags, files.tags),
              summary = COALESCE(excluded.summary, files.summary),
+             display_title = COALESCE(excluded.display_title, files.display_title),
+             project = COALESCE(excluded.project, files.project),
              original_name = COALESCE(excluded.original_name, files.original_name),
              source_id = COALESCE(excluded.source_id, files.source_id),
              source_path = COALESCE(excluded.source_path, files.source_path),
@@ -778,6 +689,8 @@ export class Ledger {
           input.category ?? null,
           serializeTags(input.tags),
           input.summary ?? null,
+          input.displayTitle ?? null,
+          input.project ?? null,
           input.originalName ?? null,
           input.sourceId ?? null,
           input.sourcePath ?? null,
@@ -788,45 +701,58 @@ export class Ledger {
         );
 
       if (this.fts5Enabled) {
-        const stored = this.connection
-          .prepare(
-            "SELECT id, path, original_name, category, tags, summary, source_context FROM files WHERE sha256 = ? AND size = ?",
-          )
-          .get(input.sha256, input.size) as
-          | {
-              id: number;
-              path: string;
-              original_name: string | null;
-              category: string | null;
-              tags: string | null;
-              summary: string | null;
-              source_context: string | null;
-            }
-          | undefined;
-        if (stored) {
-          this.connection.prepare("DELETE FROM files_fts WHERE file_id = ?").run(stored.id);
-          this.connection
-            .prepare(
-              `INSERT INTO files_fts (file_id, path, original_name, category, tags, summary, source_context)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              stored.id,
-              stored.path,
-              stored.original_name ?? "",
-              stored.category ?? "",
-              stored.tags ?? "",
-              stored.summary ?? "",
-              stored.source_context ?? "",
-            );
-        }
+        const stored = this.connection.prepare("SELECT id FROM files WHERE path = ?").get(input.path) as
+          { id: number } | undefined;
+        if (stored) this.refreshFileFts(stored.id);
       }
     });
   }
 
+  /** Rebuilds one derived FTS row from the authoritative files row. */
+  private refreshFileFts(id: number): void {
+    if (!this.fts5Enabled) return;
+    const stored = this.connection
+      .prepare(
+        "SELECT id, path, original_name, display_title, project, category, tags, summary, source_context FROM files WHERE id = ?",
+      )
+      .get(id) as
+      | {
+          id: number;
+          path: string;
+          original_name: string | null;
+          display_title: string | null;
+          project: string | null;
+          category: string | null;
+          tags: string | null;
+          summary: string | null;
+          source_context: string | null;
+        }
+      | undefined;
+    if (!stored) return;
+    this.connection.prepare("DELETE FROM files_fts WHERE file_id = ?").run(stored.id);
+    this.connection
+      .prepare(
+        `INSERT INTO files_fts (file_id, path, original_name, display_title, project, category, tags, summary, source_context)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        stored.id,
+        stored.path,
+        stored.original_name ?? "",
+        stored.display_title ?? "",
+        stored.project ?? "",
+        stored.category ?? "",
+        stored.tags ?? "",
+        stored.summary ?? "",
+        stored.source_context ?? "",
+      );
+  }
+
   findByHash(sha256: string, size: number): FileIndexRow | undefined {
     const row = this.connection
-      .prepare("SELECT * FROM files WHERE sha256 = ? AND size = ?")
+      .prepare(
+        "SELECT * FROM files WHERE sha256 = ? AND size = ? ORDER BY last_seen_at DESC, id DESC LIMIT 1",
+      )
       .get(sha256, size) as FileRow | undefined;
     return row ? mapFileRow(row) : undefined;
   }
@@ -837,11 +763,48 @@ export class Ledger {
     return row ? mapFileRow(row) : undefined;
   }
 
+  // --------------------------------------------------- source fingerprints
+
+  /**
+   * Authoritative "this L2 source file was already ingested" ledger.
+   * Unlike the global files table it is keyed by (source_id, source_path), so
+   * two different software roots holding identical bytes never overwrite each
+   * other, and deleting a Workspace copy does not cause a re-copy.
+   */
+  getSourceFingerprint(sourceId: string, sourcePath: string): SourceFingerprintRecord | undefined {
+    return getSourceFingerprint(this.connection, sourceId, sourcePath);
+  }
+
+  recordSourceFingerprint(input: SourceFingerprintInput): void {
+    recordSourceFingerprint(this.connection, input);
+  }
+
+  markSourceFingerprintMissing(sourceId: string, sourcePath: string, at = Date.now()): boolean {
+    return markSourceFingerprintMissing(this.connection, sourceId, sourcePath, at);
+  }
+
+  listSourceFingerprints(
+    options: { sourceId?: string; status?: SourceFingerprintStatus; limit?: number } = {},
+  ): SourceFingerprintRecord[] {
+    return listSourceFingerprints(this.connection, options);
+  }
+
+  // -------------------------------------------------------- cache patrol
+
+  recordCachePatrol(input: CachePatrolInput): void {
+    recordCachePatrol(this.connection, input);
+  }
+
+  listCachePatrol(): CachePatrolRecord[] {
+    return listCachePatrol(this.connection);
+  }
+
   getFileById(id: number): FileIndexRow | undefined {
     const row = this.connection
       .prepare(
         `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
-                f.summary, f.original_name, f.first_seen_at, f.last_seen_at, f.last_tx_id,
+                f.summary, f.display_title, f.project, f.original_name,
+                f.first_seen_at, f.last_seen_at, f.last_tx_id,
                 f.source_path, f.source_context,
                 COALESCE(f.source_id, t.source_id) AS source_id
            FROM files f
@@ -898,40 +861,7 @@ export class Ledger {
            WHERE id = ?`,
         )
         .run(newPath, now, category ?? null, id);
-      if (this.fts5Enabled) {
-        const stored = this.connection
-          .prepare(
-            "SELECT id, path, original_name, category, tags, summary, source_context FROM files WHERE id = ?",
-          )
-          .get(id) as
-          | {
-              id: number;
-              path: string;
-              original_name: string | null;
-              category: string | null;
-              tags: string | null;
-              summary: string | null;
-              source_context: string | null;
-            }
-          | undefined;
-        if (stored) {
-          this.connection.prepare("DELETE FROM files_fts WHERE file_id = ?").run(stored.id);
-          this.connection
-            .prepare(
-              `INSERT INTO files_fts (file_id, path, original_name, category, tags, summary, source_context)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              stored.id,
-              stored.path,
-              stored.original_name ?? "",
-              stored.category ?? "",
-              stored.tags ?? "",
-              stored.summary ?? "",
-              stored.source_context ?? "",
-            );
-        }
-      }
+      this.refreshFileFts(id);
     });
   }
 
@@ -990,6 +920,8 @@ export class Ledger {
         "COALESCE(f.category, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.tags, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.summary, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.display_title, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.project, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.original_name, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.source_context, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.source_path, '') LIKE ? ESCAPE '\\'",
@@ -1019,7 +951,8 @@ export class Ledger {
     const rows = this.connection
       .prepare(
         `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
-                f.summary, f.original_name, f.first_seen_at, f.last_seen_at, f.last_tx_id,
+                f.summary, f.display_title, f.project, f.original_name,
+                f.first_seen_at, f.last_seen_at, f.last_tx_id,
                 f.source_path, f.source_context,
                 COALESCE(f.source_id, t.source_id) AS source_id
            FROM files f
@@ -1046,7 +979,8 @@ export class Ledger {
     const rows = this.connection
       .prepare(
         `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
-                f.summary, f.original_name, f.first_seen_at, f.last_seen_at, f.last_tx_id,
+                f.summary, f.display_title, f.project, f.original_name,
+                f.first_seen_at, f.last_seen_at, f.last_tx_id,
                 f.source_path, f.source_context,
                 COALESCE(f.source_id, t.source_id) AS source_id
            FROM files f
@@ -1116,6 +1050,8 @@ export class Ledger {
         "COALESCE(f.category, t.category, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.tags, t.tags, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.summary, t.summary, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.display_title, t.display_title, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.project, t.project, '') LIKE ? ESCAPE '\\'",
         "COALESCE(t.target_dir, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.source_context, t.source_context, '') LIKE ? ESCAPE '\\'",
         "COALESCE(f.source_path, '') LIKE ? ESCAPE '\\'",
@@ -1137,6 +1073,8 @@ export class Ledger {
       .prepare(
         `SELECT f.path, f.ext, f.mime, f.last_seen_at,
                 COALESCE(f.original_name, t.original_name) AS original_name,
+                COALESCE(f.display_title, t.display_title) AS display_title,
+                COALESCE(f.project, t.project) AS project,
                 COALESCE(f.category, t.category) AS category,
                 COALESCE(f.tags, t.tags) AS tags,
                 COALESCE(f.summary, t.summary) AS summary,
@@ -1156,6 +1094,8 @@ export class Ledger {
       mime: string;
       last_seen_at: number;
       original_name: string | null;
+      display_title: string | null;
+      project: string | null;
       category: string | null;
       tags: string | null;
       summary: string | null;
@@ -1173,6 +1113,8 @@ export class Ledger {
         mime: row.mime,
         lastSeenAt: row.last_seen_at,
         ...(row.original_name ? { originalName: row.original_name } : {}),
+        ...(row.display_title ? { displayTitle: row.display_title } : {}),
+        ...(row.project ? { project: row.project } : {}),
         ...(row.category ? { category: row.category } : {}),
         tags: parseTags(row.tags),
         ...(row.summary ? { summary: row.summary } : {}),
@@ -1306,10 +1248,10 @@ export class Ledger {
         .prepare(
           `INSERT INTO transactions
              (tx_id, created_at, status, dry_run, source_id, adapter_id, confidence, rule_id, notes,
-              category, tags, summary, original_name, mime, router, text_preview, source_context,
+              category, tags, summary, display_title, project, original_name, mime, router, text_preview, source_context,
               target_dir, suggested_dir, suggested_name, review, resolved_at, resolution, resolution_tx_id, undone_at,
               tier, input_tokens, output_tokens, cache_read_tokens, cost_usd, tool_calls, latency_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           record.txId,
@@ -1324,6 +1266,8 @@ export class Ledger {
           record.category ?? null,
           serializeTags(record.tags),
           record.summary ?? null,
+          record.displayTitle ?? null,
+          record.project ?? null,
           record.originalName ?? null,
           record.mime ?? null,
           record.router ?? null,
@@ -1673,10 +1617,10 @@ export class Ledger {
       const result = this.connection
         .prepare(
           `INSERT INTO feedback_events
-             (created_at, kind, tx_id, source_id, file_name, file_ext, mime, size, sha256,
+             (created_at, kind, tx_id, source_id, file_name, file_ext, mime, software, channel_or_project, size, sha256,
               predicted_dir, predicted_path, corrected_dir, corrected_path,
               category, tags, summary, reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           createdAt,
@@ -1686,6 +1630,8 @@ export class Ledger {
           input.fileName,
           fileExt,
           mime,
+          input.software ?? null,
+          input.channelOrProject ?? null,
           input.size ?? null,
           input.sha256 ?? null,
           input.predictedDir ?? null,
@@ -1768,6 +1714,8 @@ export class Ledger {
       textPreview?: string;
       keyword?: string;
       sourceId?: string;
+      software?: string;
+      channelOrProject?: string;
     },
     limit = 5,
   ): FeedbackEvent[] {
@@ -1778,6 +1726,8 @@ export class Ledger {
     );
     const mime = input.mime?.trim().toLowerCase() ?? "";
     const sourceId = input.sourceId?.trim() ?? "";
+    const software = input.software?.trim().toLowerCase() ?? "";
+    const channelOrProject = input.channelOrProject?.trim().toLowerCase() ?? "";
     const tokens = new Set(effectiveName ? meaningfulFileNameTokens(effectiveName) : []);
     const pathTokens = new Set(input.path ? meaningfulFileNameTokens(input.path) : []);
     const contentTokens = new Set(
@@ -1786,7 +1736,15 @@ export class Ledger {
     const keyword = input.keyword?.trim().toLowerCase() ?? "";
     const keywordTokens = keyword ? meaningfulFileNameTokens(keyword).slice(0, 40) : [];
     const hasCriteria = Boolean(
-      ext || mime || sourceId || tokens.size > 0 || pathTokens.size > 0 || contentTokens.size > 0 || keyword,
+      ext ||
+      mime ||
+      sourceId ||
+      software ||
+      channelOrProject ||
+      tokens.size > 0 ||
+      pathTokens.size > 0 ||
+      contentTokens.size > 0 ||
+      keyword,
     );
     const ambiguousExt = AMBIGUOUS_FEEDBACK_EXTENSIONS.has(ext);
     const lowInfoName = Boolean(effectiveName && isLowInformationFileName(effectiveName));
@@ -1803,10 +1761,21 @@ export class Ledger {
              OR (file_ext <> '' AND file_ext = ?)
              OR (mime <> '' AND lower(mime) = ?)
              OR (? <> '' AND source_id = ?)
+             OR (? <> '' AND lower(software) = ?)
+             OR (? <> '' AND lower(channel_or_project) = ?)
            )
          ORDER BY created_at DESC, id DESC LIMIT 1000`,
       )
-      .all(ext, mime, sourceId, sourceId) as FeedbackRow[];
+      .all(
+        ext,
+        mime,
+        sourceId,
+        sourceId,
+        software,
+        software,
+        channelOrProject,
+        channelOrProject,
+      ) as FeedbackRow[];
     const bounded = Math.max(1, Math.min(limit, 20));
 
     if (!hasCriteria) return rows.slice(0, bounded).map(mapFeedbackRow);
@@ -1820,13 +1789,29 @@ export class Ledger {
           score += 4;
           semanticOverlap += 1;
         }
+        if (software && (row.software ?? "").toLowerCase() === software) {
+          score += 4;
+          semanticOverlap += 1;
+        }
+        if (channelOrProject && (row.channel_or_project ?? "").toLowerCase() === channelOrProject) {
+          score += 5;
+          semanticOverlap += 1;
+        }
         const sharedTokens = meaningfulFileNameTokens(row.file_name).filter((token) => tokens.has(token));
         if (sharedTokens.length > 0) {
           score += Math.min(sharedTokens.length, 4) * 4;
           semanticOverlap += sharedTokens.length;
         }
 
-        const semanticText = [row.reason, row.summary, row.tags, row.category, row.corrected_dir]
+        const semanticText = [
+          row.reason,
+          row.summary,
+          row.tags,
+          row.category,
+          row.corrected_dir,
+          row.software,
+          row.channel_or_project,
+        ]
           .filter(Boolean)
           .join(" ")
           .toLowerCase();
@@ -1877,6 +1862,8 @@ export class Ledger {
             row.summary,
             row.tags,
             row.source_id,
+            row.software,
+            row.channel_or_project,
           ]
             .filter(Boolean)
             .join(" ")
@@ -2152,6 +2139,8 @@ export class Ledger {
       ...(row.category ? { category: row.category } : {}),
       ...(row.tags ? { tags: parseTags(row.tags) } : {}),
       ...(row.summary ? { summary: row.summary } : {}),
+      ...(row.display_title ? { displayTitle: row.display_title } : {}),
+      ...(row.project ? { project: row.project } : {}),
       ...(row.original_name ? { originalName: row.original_name } : {}),
       ...(row.mime ? { mime: row.mime } : {}),
       ...(row.router ? { router: row.router } : {}),
@@ -2416,6 +2405,8 @@ function mapFileRow(row: FileRow): FileIndexRow {
     ...(row.category ? { category: row.category } : {}),
     tags: parseTags(row.tags),
     ...(row.summary ? { summary: row.summary } : {}),
+    ...(row.display_title ? { displayTitle: row.display_title } : {}),
+    ...(row.project ? { project: row.project } : {}),
     ...(row.original_name ? { originalName: row.original_name } : {}),
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
@@ -2461,6 +2452,8 @@ function mapFeedbackRow(row: FeedbackRow): FeedbackEvent {
     fileName: row.file_name,
     fileExt: row.file_ext,
     mime: row.mime,
+    ...(row.software ? { software: row.software } : {}),
+    ...(row.channel_or_project ? { channelOrProject: row.channel_or_project } : {}),
     ...(row.size !== null ? { size: row.size } : {}),
     ...(row.sha256 ? { sha256: row.sha256 } : {}),
     ...(row.predicted_dir ? { predictedDir: row.predicted_dir } : {}),

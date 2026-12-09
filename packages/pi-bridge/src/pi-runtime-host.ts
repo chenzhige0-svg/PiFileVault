@@ -2,13 +2,13 @@ import path from "node:path";
 
 import {
   ignoreExpectedError,
-  isInsideRoot,
   type ActionPlan,
   type PiRouterConfig,
   type PythonSidecarPool,
 } from "@pifv/shared";
 
 import { planFromDecision } from "./pi-decision.js";
+import { buildRouterScope, type RouterScope } from "./router-scope.js";
 import {
   DEFAULT_MAX_TOOL_CALLS,
   HARD_TOOL_LIMIT_EXTRA,
@@ -259,40 +259,15 @@ export class PiRuntimeHost implements SemanticRouter {
     await this.factory.close?.();
   }
 
-  private scopeFor(input: RouterInput): {
-    roots: string[];
-    readableFiles: string[];
-    listOnlyDirs: string[];
-    excludedRoots: string[];
-  } {
-    const file = path.resolve(input.profile.path);
-    const workspaceDir = input.directoryPolicy?.workspaceDir ?? "Workspace";
-    const workspaceRoot = input.sandboxRoot ? path.join(input.sandboxRoot, workspaceDir) : undefined;
-    // Narrow read roots per classification: allow Workspace (existing destination
-    // folders) plus the exact file being classified and a shallow depth-1 listing
-    // of its parent directory. Foreign L1/L2 source roots are explicitly excluded.
-    const roots = uniquePaths([...this.baseRoots, ...(workspaceRoot ? [workspaceRoot] : [])]);
-    const excludedRoots = uniquePaths(
-      (input.sourceRoots ?? []).filter((sourceRoot) => !isInsideRoot(sourceRoot, file)),
-    );
-    return {
-      roots,
-      readableFiles: [file],
-      listOnlyDirs: [path.dirname(file)],
-      excludedRoots,
-    };
+  private scopeFor(input: RouterInput): RouterScope {
+    return buildRouterScope(input, this.baseRoots);
   }
 
   private async runSession(
     systemPrompt: string,
     prompt: string,
     images: PromptImage[],
-    scope: {
-      roots: string[];
-      readableFiles: string[];
-      listOnlyDirs: string[];
-      excludedRoots: string[];
-    },
+    scope: RouterScope,
     options: ClassifyOptions,
   ): Promise<SessionOutcome> {
     const release = await this.acquireSlot(options.signal);
