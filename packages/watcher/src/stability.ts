@@ -1,7 +1,12 @@
 import { lstat, open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { DEFAULT_TEMP_EXTENSIONS, isJunkFileName, isTemporaryFileName } from "@pifv/shared";
+import {
+  DEFAULT_TEMP_EXTENSIONS,
+  ignoreExpectedError,
+  isJunkFileName,
+  isTemporaryFileName,
+} from "@pifv/shared";
 
 export { DEFAULT_TEMP_EXTENSIONS, isJunkFileName, isTemporaryFileName };
 
@@ -24,7 +29,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function abortError(signal?: AbortSignal): Error {
-  const reason = signal?.reason;
+  const reason: unknown = signal?.reason;
   return reason instanceof Error ? reason : new Error("File stability wait aborted");
 }
 
@@ -79,8 +84,9 @@ async function hasTempSibling(filePath: string): Promise<boolean> {
     try {
       const info = await stat(path.join(directory, `${base}${extension}`));
       if (info.isFile()) return true;
-    } catch {
+    } catch (statError) {
       // the normal case
+      ignoreExpectedError(statError);
     }
   }
   return false;
@@ -202,8 +208,8 @@ async function snapshotDirectory(dirPath: string, maxFiles = 5_000): Promise<Dir
   }
   maxMtimeMs = dirInfo.mtimeMs;
 
-  while (queue.length > 0 && entryCount < maxFiles) {
-    const current = queue.shift()!;
+  let current: string | undefined;
+  while (entryCount < maxFiles && (current = queue.shift()) !== undefined) {
     let entries;
     try {
       entries = await readdir(current, { withFileTypes: true });
@@ -254,10 +260,7 @@ async function snapshotDirectory(dirPath: string, maxFiles = 5_000): Promise<Dir
  * folder or an extracted/copied folder in L1) stops changing and has no open
  * writers or active temp files inside.
  */
-export async function waitForDirStable(
-  dirPath: string,
-  options: StabilityOptions,
-): Promise<StableDirectory> {
+export async function waitForDirStable(dirPath: string, options: StabilityOptions): Promise<StableDirectory> {
   const startedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? Math.max(30_000, options.stabilityMs * 4);
   let lastSignature = "";

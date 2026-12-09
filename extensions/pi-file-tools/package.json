@@ -18,7 +18,7 @@
   },
   "files": [
     "index.ts",
-    "l3-context.ts",
+    "src",
     "dist",
     "README.md"
   ],

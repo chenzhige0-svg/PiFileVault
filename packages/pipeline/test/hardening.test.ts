@@ -13,6 +13,7 @@ import type { RouterInput, SemanticRouter } from "@pifv/pi-bridge";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ExtractorClient,
   LearningService,
   VaultReconciler,
   areDirectoryNamesEquivalent,
@@ -38,12 +39,12 @@ describe("pillars 1-5 hardening", () => {
     let failNext = true;
     const router: SemanticRouter = {
       id: "mock",
-      classify: async (input) => {
+      classify: (input) => {
         if (failNext) {
           failNext = false;
-          throw new Error("ETIMEDOUT upstream model timeout");
+          return Promise.reject(new Error("ETIMEDOUT upstream model timeout"));
         }
-        return {
+        return Promise.resolve({
           sourcePath: input.profile.path,
           targetDir: "Workspace/Finance",
           category: "Finance",
@@ -53,7 +54,7 @@ describe("pillars 1-5 hardening", () => {
           tags: [],
           review: false,
           router: "pi",
-        };
+        });
       },
     };
     env = await createTestEnvironment(tempDir, { router });
@@ -82,20 +83,22 @@ describe("pillars 1-5 hardening", () => {
   });
 
   it("never skips extraction solely because a PDF/image filename looks clear when supportsTools is true", async () => {
-    const extractSpy = vi.fn(async (filePath: string): Promise<string> => {
-      return `extracted ${path.basename(filePath)}`;
-    });
-    const classify = vi.fn(async (input: RouterInput): Promise<ActionPlan> => ({
-      sourcePath: input.profile.path,
-      targetDir: "Workspace/Finance",
-      category: "Finance",
-      confidence: 0.95,
-      strategy: "move",
-      reasons: ["ok"],
-      tags: [],
-      review: false,
-      router: "pi",
-    }));
+    const extractSpy = vi.fn((filePath: string): Promise<string> =>
+      Promise.resolve(`extracted ${path.basename(filePath)}`),
+    );
+    const classify = vi.fn((input: RouterInput): Promise<ActionPlan> =>
+      Promise.resolve({
+        sourcePath: input.profile.path,
+        targetDir: "Workspace/Finance",
+        category: "Finance",
+        confidence: 0.95,
+        strategy: "move",
+        reasons: ["ok"],
+        tags: [],
+        review: false,
+        router: "pi",
+      }),
+    );
     const router: SemanticRouter = { id: "pi", supportsTools: true, classify };
     env = await createTestEnvironment(tempDir, { router });
 
@@ -114,7 +117,8 @@ describe("pillars 1-5 hardening", () => {
       }),
     ).toBe(false);
 
-    const extractSpyWrapper = vi.spyOn((env.pipeline as unknown as { extractor: { extract: typeof extractSpy } }).extractor, "extract")
+    const extractSpyWrapper = vi
+      .spyOn(ExtractorClient.prototype, "extract")
       .mockImplementation(async (filePath: string) => ({
         path: filePath,
         name: path.basename(filePath),
@@ -137,17 +141,18 @@ describe("pillars 1-5 hardening", () => {
   it("ignores unresolved _Review copies during Tier-0 dedup and trashes L1 duplicate downloads", async () => {
     const lowRouter: SemanticRouter = {
       id: "mock",
-      classify: async (input) => ({
-        sourcePath: input.profile.path,
-        targetDir: "Workspace/Finance",
-        category: "Finance",
-        confidence: 0.4,
-        strategy: "move",
-        reasons: ["unsure"],
-        tags: [],
-        review: true,
-        router: "mock",
-      }),
+      classify: (input) =>
+        Promise.resolve({
+          sourcePath: input.profile.path,
+          targetDir: "Workspace/Finance",
+          category: "Finance",
+          confidence: 0.4,
+          strategy: "move",
+          reasons: ["unsure"],
+          tags: [],
+          review: true,
+          router: "mock",
+        }),
     };
     env = await createTestEnvironment(tempDir, { router: lowRouter });
 
@@ -181,19 +186,20 @@ describe("pillars 1-5 hardening", () => {
   it("enforces governance on review move --to, batch approves by suggestedDir, and preserves originalName in _Review", async () => {
     const suggestRouter: SemanticRouter = {
       id: "pi",
-      classify: async (input) => ({
-        sourcePath: input.profile.path,
-        targetDir: "Workspace/Documents/Contracts",
-        targetName: "Hallucinated_Rename.txt",
-        category: "Documents/Contracts",
-        confidence: 0.95,
-        isNewDir: true,
-        strategy: "move",
-        reasons: ["contract"],
-        tags: ["contract"],
-        review: false,
-        router: "pi",
-      }),
+      classify: (input) =>
+        Promise.resolve({
+          sourcePath: input.profile.path,
+          targetDir: "Workspace/Documents/Contracts",
+          targetName: "Hallucinated_Rename.txt",
+          category: "Documents/Contracts",
+          confidence: 0.95,
+          isNewDir: true,
+          strategy: "move",
+          reasons: ["contract"],
+          tags: ["contract"],
+          review: false,
+          router: "pi",
+        }),
     };
     env = await createTestEnvironment(tempDir, {
       router: suggestRouter,
@@ -211,7 +217,9 @@ describe("pillars 1-5 hardening", () => {
     expect(resB.status).toBe("applied");
 
     // Physically stored in _Review under originalName rather than Hallucinated_Rename.txt
-    expect(await readFile(path.join(env.sandboxRoot, "_Review", "raw_contract_1.txt"), "utf8")).toBe("contract a");
+    expect(await readFile(path.join(env.sandboxRoot, "_Review", "raw_contract_1.txt"), "utf8")).toBe(
+      "contract a",
+    );
     const items = await env.review.list();
     expect(items[0]?.suggestedName).toBe("Hallucinated_Rename.txt");
 
@@ -249,18 +257,19 @@ describe("pillars 1-5 hardening", () => {
   it("serializes concurrent finalize checks so parallel new-dir requests do not race", async () => {
     const newDirRouter: SemanticRouter = {
       id: "pi",
-      classify: async (input) => ({
-        sourcePath: input.profile.path,
-        targetDir: "Workspace/Documents/InvoicesArchive",
-        category: "Documents/InvoicesArchive",
-        confidence: 0.96,
-        isNewDir: true,
-        strategy: "move",
-        reasons: ["new subdir"],
-        tags: [],
-        review: false,
-        router: "pi",
-      }),
+      classify: (input) =>
+        Promise.resolve({
+          sourcePath: input.profile.path,
+          targetDir: "Workspace/Documents/InvoicesArchive",
+          category: "Documents/InvoicesArchive",
+          confidence: 0.96,
+          isNewDir: true,
+          strategy: "move",
+          reasons: ["new subdir"],
+          tags: [],
+          review: false,
+          router: "pi",
+        }),
     };
     env = await createTestEnvironment(tempDir, {
       router: newDirRouter,
@@ -313,27 +322,30 @@ describe("pillars 1-5 hardening", () => {
     expect(areDirectoryNamesEquivalent("Books", "Ebooks")).toBe(true);
     expect(areDirectoryNamesEquivalent("Notes", "Memos")).toBe(true);
     expect(areDirectoryNamesEquivalent("Screenshots", "Captures")).toBe(true);
-    expect(
-      areDirectoryNamesEquivalent("Blueprints", "Schematics", [["Blueprints", "Schematics"]]),
-    ).toBe(true);
+    expect(areDirectoryNamesEquivalent("Blueprints", "Schematics", [["Blueprints", "Schematics"]])).toBe(
+      true,
+    );
 
     // Explorer reconciliation + non-repeated broad promotion skipping
     const unsureRouter: SemanticRouter = {
       id: "mock",
-      classify: async (input) => ({
-        sourcePath: input.profile.path,
-        targetDir: "Workspace/Unsorted",
-        category: "Unsorted",
-        confidence: 0.3,
-        strategy: "move",
-        reasons: ["unsure"],
-        tags: [],
-        review: true,
-        router: "mock",
-      }),
+      classify: (input) =>
+        Promise.resolve({
+          sourcePath: input.profile.path,
+          targetDir: "Workspace/Unsorted",
+          category: "Unsorted",
+          confidence: 0.3,
+          strategy: "move",
+          reasons: ["unsure"],
+          tags: [],
+          review: true,
+          router: "mock",
+        }),
     };
     env = await createTestEnvironment(tempDir, { router: unsureRouter });
-    await writeFile(path.join(env.config.configDir, "rules.yaml").replace("config", "config"), "").catch(() => undefined);
+    await writeFile(path.join(env.config.configDir, "rules.yaml").replace("config", "config"), "").catch(
+      () => undefined,
+    );
     await mkdir(env.config.configDir, { recursive: true });
     await writeFile(env.config.paths.rules, "rules: []\n", "utf8");
 

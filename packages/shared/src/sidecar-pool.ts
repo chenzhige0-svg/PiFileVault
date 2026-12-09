@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
+import { ignoreExpectedError } from "./async.js";
 import type { ExtractionConfig } from "./schemas.js";
 
 export class SidecarPoolError extends Error {
@@ -115,8 +116,8 @@ function killTree(pid: number | undefined): void {
   }
   try {
     process.kill(pid, "SIGKILL");
-  } catch {
-    // already gone
+  } catch (error) {
+    ignoreExpectedError(error);
   }
 }
 
@@ -159,10 +160,7 @@ export class PythonSidecarPool {
     };
   }
 
-  async request<T = unknown>(
-    payload: SidecarRequest,
-    options: { timeoutMs?: number } = {},
-  ): Promise<T> {
+  async request<T = unknown>(payload: SidecarRequest, options: { timeoutMs?: number } = {}): Promise<T> {
     if (this.closed) {
       throw new SidecarPoolError("CLOSED", "Python sidecar pool is closed");
     }
@@ -186,8 +184,8 @@ export class PythonSidecarPool {
     });
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closed) return Promise.resolve();
     this.closed = true;
     const err = new SidecarPoolError("CLOSED", "Python sidecar pool was closed");
     for (const queued of this.queue.splice(0)) {
@@ -198,6 +196,7 @@ export class PythonSidecarPool {
     for (const worker of snapshot) {
       this.destroyWorker(worker, err);
     }
+    return Promise.resolve();
   }
 
   private dispatch(): void {

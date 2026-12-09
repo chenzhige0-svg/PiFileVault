@@ -75,7 +75,8 @@ const GENERIC_SEGMENTS = new Set([
   "work",
 ]);
 
-const DATE_KEY = /^(?:date|created|createdat|created_at|time|timestamp|modified|modifiedat|modified_at|sent|sentat|sent_at)$/i;
+const DATE_KEY =
+  /^(?:date|created|createdat|created_at|time|timestamp|modified|modifiedat|modified_at|sent|sentat|sent_at)$/i;
 
 const FULL_DATE = /(?<!\d)(20\d{2})[-_.](\d{1,2})[-_.](\d{1,2})(?!\d)/;
 const COMPACT_DATE = /(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/;
@@ -87,7 +88,10 @@ interface SidecarResult {
 }
 
 function clampString(value: string, max = MAX_STRING): string {
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 3)}...` : cleaned;
 }
 
@@ -132,7 +136,10 @@ function parseKeyValue(text: string): Record<string, unknown> | undefined {
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
-async function readOneSidecar(filePath: string, sourcePath: string): Promise<Record<string, unknown> | undefined> {
+async function readOneSidecar(
+  filePath: string,
+  sourcePath: string,
+): Promise<Record<string, unknown> | undefined> {
   const key = process.platform === "win32" ? filePath.toLowerCase() : filePath;
   const sourceKey = process.platform === "win32" ? sourcePath.toLowerCase() : sourcePath;
   if (key === sourceKey) return undefined;
@@ -194,11 +201,7 @@ function validDate(year: number, month: number, day: number): string | undefined
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return undefined;
   if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
   const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
     return undefined;
   }
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
@@ -246,7 +249,11 @@ function dateFromMetadata(metadata: Record<string, unknown>): string | undefined
         const millis = value > 1e12 ? value : value > 1e9 ? value * 1000 : undefined;
         if (millis !== undefined) {
           const date = new Date(millis);
-          if (!Number.isNaN(date.getTime()) && date.getUTCFullYear() >= 2000 && date.getUTCFullYear() <= 2100) {
+          if (
+            !Number.isNaN(date.getTime()) &&
+            date.getUTCFullYear() >= 2000 &&
+            date.getUTCFullYear() <= 2100
+          ) {
             return validDate(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
           }
         }
@@ -370,7 +377,10 @@ export function inferSoftware(policy: SourcePolicy): string | undefined {
   const known = ADAPTER_SOFTWARE[policy.adapter];
   if (known) return known;
   if (!GENERIC_ADAPTERS.has(policy.adapter)) {
-    const fromAdapter = policy.adapter.replace(/^l2-/, "").replace(/-(?:stub|adapter)$/, "").trim();
+    const fromAdapter = policy.adapter
+      .replace(/^l2-/, "")
+      .replace(/-(?:stub|adapter)$/, "")
+      .trim();
     if (fromAdapter) return clampString(titleCase(fromAdapter), 120);
   }
   const rootName = path.basename(root);
@@ -397,9 +407,8 @@ export async function buildSourceContext(options: BuildSourceContextOptions): Pr
   const root = path.resolve(policy.root);
   const absolute = path.resolve(filePath);
   const relative = path.relative(root, absolute);
-  const relativePath = relative.startsWith("..") || path.isAbsolute(relative)
-    ? path.basename(absolute)
-    : toPosixPath(relative);
+  const relativePath =
+    relative.startsWith("..") || path.isAbsolute(relative) ? path.basename(absolute) : toPosixPath(relative);
   const relativeDir = path.dirname(relativePath);
   const boundedRelativePath = relativePath.length > 1_000 ? `${relativePath.slice(0, 997)}...` : relativePath;
 

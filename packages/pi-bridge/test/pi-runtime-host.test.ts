@@ -6,7 +6,7 @@ import type { PiRouterConfig } from "@pifv/shared";
 import { describe, expect, it } from "vitest";
 
 import { withRouterRoots } from "../src/router-roots.js";
-import { readTextFile } from "../src/router-tools.extension.js";
+import { readTextFile } from "../src/router-tools.js";
 
 import {
   PiRuntimeHost,
@@ -82,8 +82,9 @@ class FakeSession implements PiSessionHandle {
     } = {},
   ) {}
 
-  async steer(message: string): Promise<void> {
+  steer(message: string): Promise<void> {
     this.steerMessages.push(message);
+    return Promise.resolve();
   }
 
   async prompt(
@@ -122,10 +123,12 @@ class FakeSession implements PiSessionHandle {
   }
 
   getStats(): PiSessionStats {
-    return this.options.stats ?? {
-      tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, total: 12 },
-      cost: 0.001,
-    };
+    return (
+      this.options.stats ?? {
+        tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, total: 12 },
+        cost: 0.001,
+      }
+    );
   }
 
   dispose(): void {
@@ -138,16 +141,17 @@ class FakeSession implements PiSessionHandle {
   }
 }
 
-function factoryFor(
-  create: (request: PiSessionRequest, index: number) => FakeSession,
-): { factory: PiSessionFactory; sessions: FakeSession[] } {
+function factoryFor(create: (request: PiSessionRequest, index: number) => FakeSession): {
+  factory: PiSessionFactory;
+  sessions: FakeSession[];
+} {
   const sessions: FakeSession[] = [];
-  const factory: PiSessionFactory = async (request) => {
+  const factory: PiSessionFactory = (request) => {
     const session = create(request, sessions.length);
     sessions.push(session);
-    return session;
+    return Promise.resolve(session);
   };
-  factory.close = async () => undefined;
+  factory.close = () => Promise.resolve();
   return { factory, sessions };
 }
 
@@ -270,13 +274,11 @@ describe("PiRuntimeHost", () => {
   });
 
   it("steers at the soft probe budget and aborts only at the hard limit", async () => {
-    const { factory, sessions } = factoryFor(
-      () => new FakeSession({ toolStarts: 10, hang: true }),
-    );
-    const host = new PiRuntimeHost(
-      config({ maxToolCalls: 2, hardMaxToolCalls: 4, timeoutMs: 5_000 }),
-      { cwd: "C:\\repo", createSession: factory },
-    );
+    const { factory, sessions } = factoryFor(() => new FakeSession({ toolStarts: 10, hang: true }));
+    const host = new PiRuntimeHost(config({ maxToolCalls: 2, hardMaxToolCalls: 4, timeoutMs: 5_000 }), {
+      cwd: "C:\\repo",
+      createSession: factory,
+    });
     try {
       await expect(host.classify(input())).rejects.toThrow(/hard limit/);
       expect(sessions[0]?.steerMessages).toHaveLength(1);
@@ -291,10 +293,10 @@ describe("PiRuntimeHost", () => {
     const { factory } = factoryFor((_request, index) =>
       index === 0 ? new FakeSession({ hang: true }) : new FakeSession({ text: validText() }),
     );
-    const host = new PiRuntimeHost(
-      config({ concurrency: 1, timeoutMs: 5_000, contendedTimeoutMs: 120 }),
-      { cwd: "C:\\repo", createSession: factory },
-    );
+    const host = new PiRuntimeHost(config({ concurrency: 1, timeoutMs: 5_000, contendedTimeoutMs: 120 }), {
+      cwd: "C:\\repo",
+      createSession: factory,
+    });
     try {
       const started = Date.now();
       const results = await Promise.allSettled([
@@ -329,8 +331,8 @@ describe("PiRuntimeHost", () => {
   });
 
   it("keeps batch order and reports per-file parse failures", async () => {
-    const { factory } = factoryFor((_request, index) =>
-      new FakeSession({ text: index === 1 ? "not a plan" : validText() }),
+    const { factory } = factoryFor(
+      (_request, index) => new FakeSession({ text: index === 1 ? "not a plan" : validText() }),
     );
     const host = new PiRuntimeHost(config(), { cwd: "C:\\repo", createSession: factory });
     try {

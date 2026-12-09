@@ -32,7 +32,7 @@ function mustProcess(result: Awaited<ReturnType<TestEnvironment["pipeline"]["pro
 function fixedRouter(plan: Omit<ActionPlan, "sourcePath">): SemanticRouter {
   return {
     id: "mock",
-    classify: async (input) => ({ ...plan, sourcePath: input.profile.path }),
+    classify: (input) => Promise.resolve({ ...plan, sourcePath: input.profile.path }),
   };
 }
 
@@ -102,22 +102,25 @@ describe("tiered pipeline", () => {
     ["20261207_193022.png", "Workspace/Media/Images"],
   ];
 
-  it.each(ambiguousCases)("sends %s through Tier-2 instead of an extension-only rule", async (name, targetDir) => {
-    const mock = new MockRouter();
-    const classify = vi.fn((input: RouterInput) => mock.classify(input));
-    const router: SemanticRouter = { id: "mock", classify };
-    env = await createTestEnvironment(tempDir, { rules: realRules, router });
+  it.each(ambiguousCases)(
+    "sends %s through Tier-2 instead of an extension-only rule",
+    async (name, targetDir) => {
+      const mock = new MockRouter();
+      const classify = vi.fn((input: RouterInput) => mock.classify(input));
+      const router: SemanticRouter = { id: "mock", classify };
+      env = await createTestEnvironment(tempDir, { rules: realRules, router });
 
-    const source = path.join(env.sourceRoot, name);
-    await writeFile(source, "tier-2 fixture", "utf8");
+      const source = path.join(env.sourceRoot, name);
+      await writeFile(source, "tier-2 fixture", "utf8");
 
-    const result = mustProcess(await env.pipeline.process(source, { dryRun: true }));
-    expect(result.tier).toBe(2);
-    expect(result.plan.ruleId).toBeUndefined();
-    expect(result.plan.router).toBe("mock");
-    expect(result.targetPath).toBe(path.join(env.sandboxRoot, targetDir, name));
-    expect(classify).toHaveBeenCalledTimes(1);
-  });
+      const result = mustProcess(await env.pipeline.process(source, { dryRun: true }));
+      expect(result.tier).toBe(2);
+      expect(result.plan.ruleId).toBeUndefined();
+      expect(result.plan.router).toBe("mock");
+      expect(result.targetPath).toBe(path.join(env.sandboxRoot, targetDir, name));
+      expect(classify).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("lets a generically named invoice reach Tier-2 and route to Finance", async () => {
     env = await createTestEnvironment(tempDir, { rules: realRules });
@@ -128,14 +131,12 @@ describe("tiered pipeline", () => {
     const result = mustProcess(await env.pipeline.process(source, { dryRun: true }));
     expect(result.tier).toBe(2);
     expect(result.plan.ruleId).toBeUndefined();
-    expect(result.targetPath).toBe(
-      path.join(env.sandboxRoot, "Workspace", "Finance", "20261207_193022.txt"),
-    );
+    expect(result.targetPath).toBe(path.join(env.sandboxRoot, "Workspace", "Finance", "20261207_193022.txt"));
   });
 
   it("redirects low-confidence semantic results to _Review", async () => {
-    const classify = vi.fn(
-      async (input: RouterInput): Promise<ActionPlan> => ({
+    const classify = vi.fn((input: RouterInput): Promise<ActionPlan> =>
+      Promise.resolve({
         sourcePath: input.profile.path,
         targetDir: "Workspace/Unsorted",
         category: "Unsorted",
@@ -240,8 +241,8 @@ describe("tiered pipeline", () => {
   });
 
   it("accepts a semantic targetName but forces the original extension", async () => {
-    const classify = vi.fn(
-      async (input: RouterInput): Promise<ActionPlan> => ({
+    const classify = vi.fn((input: RouterInput): Promise<ActionPlan> =>
+      Promise.resolve({
         sourcePath: input.profile.path,
         targetDir: "Workspace/Finance",
         targetName: "../季度报告.exe",
@@ -262,9 +263,7 @@ describe("tiered pipeline", () => {
 
     const result = mustProcess(await env.pipeline.process(source, { dryRun: true }));
     expect(result.plan.targetName).toBe("季度报告.pdf");
-    expect(result.targetPath).toBe(
-      path.join(env.sandboxRoot, "Workspace", "Finance", "季度报告.pdf"),
-    );
+    expect(result.targetPath).toBe(path.join(env.sandboxRoot, "Workspace", "Finance", "季度报告.pdf"));
   });
 
   it("deduplicates by SHA-256 at Tier 0", async () => {
@@ -306,7 +305,9 @@ describe("tiered pipeline", () => {
 
     const again = mustProcess(await env.pipeline.process(source, { dryRun: false }));
     expect(again.status).toBe("applied");
-    expect(again.targetPath).toBe(path.join(env.sandboxRoot, "Workspace", "Documents", "Text", "undo-retry.txt"));
+    expect(again.targetPath).toBe(
+      path.join(env.sandboxRoot, "Workspace", "Documents", "Text", "undo-retry.txt"),
+    );
     expect(await readFile(again.targetPath as string, "utf8")).toBe(content);
   });
 
@@ -391,9 +392,7 @@ describe("tiered pipeline", () => {
     expect(result.plan.review).toBe(false);
     expect(result.plan.isNewDir).toBe(true);
     expect(result.plan.suggestedNewDir).toBeUndefined();
-    expect(result.targetPath).toBe(
-      path.join(env.sandboxRoot, "Workspace", "Documents", "Scans", "scan.pdf"),
-    );
+    expect(result.targetPath).toBe(path.join(env.sandboxRoot, "Workspace", "Documents", "Scans", "scan.pdf"));
     await expect(stat(path.join(env.sandboxRoot, "Workspace", "Documents", "Scans"))).resolves.toBeTruthy();
   });
 

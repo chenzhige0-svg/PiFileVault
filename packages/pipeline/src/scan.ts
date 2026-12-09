@@ -253,10 +253,7 @@ export async function scanDirectory(
     ...standaloneDirs.map((dirPath) => ({ path: dirPath, entryType: "directory" as const })),
   ].sort((left, right) => left.path.localeCompare(right.path));
 
-  const concurrency = normalizeScanConcurrency(
-    options.concurrency,
-    runtime.config.agent.watcher.concurrency,
-  );
+  const concurrency = normalizeScanConcurrency(options.concurrency, runtime.config.agent.watcher.concurrency);
   const dryRun = options.dryRun ?? runtime.config.agent.dryRun;
 
   if (options.onDiscovered) {
@@ -319,11 +316,7 @@ export async function scanDirectory(
           outcome = {
             file,
             status:
-              result.status === "skipped"
-                ? "skipped"
-                : result.status === "planned"
-                  ? "planned"
-                  : "applied",
+              result.status === "skipped" ? "skipped" : result.status === "planned" ? "planned" : "applied",
             ...(result.status === "skipped" ? { reason: result.reason } : {}),
             result,
           };

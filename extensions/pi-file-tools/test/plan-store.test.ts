@@ -1,15 +1,45 @@
+import { ActionPlanSchema, FileProfileSchema, SourcePolicySchema } from "@pifv/shared";
 import { describe, expect, it } from "vitest";
 
-import { PlanStore, type PlannedFile } from "../plan-store.js";
+import { PlanStore, type PlannedFile } from "../src/plan-store.js";
 
 function entry(name: string): PlannedFile {
+  const sourcePath = `/inbox/${name}`;
   return {
-    sourcePath: `/inbox/${name}`,
-    profile: { path: `/inbox/${name}` },
-    plan: { targetDir: "Workspace/Documents", targetName: name },
-    policy: { id: "manual" },
+    sourcePath,
+    profile: FileProfileSchema.parse({
+      path: sourcePath,
+      name,
+      ext: ".pdf",
+      mime: "application/pdf",
+      size: 128,
+      sha256: "a".repeat(64),
+      textPreview: "",
+      metadata: {},
+      warnings: [],
+    }),
+    plan: ActionPlanSchema.parse({
+      sourcePath,
+      targetDir: "Workspace/Documents",
+      targetName: name,
+      category: "Documents",
+      confidence: 0.9,
+      strategy: "move",
+      reasons: ["test fixture"],
+      tags: [],
+      review: false,
+      router: "mock",
+    }),
+    policy: SourcePolicySchema.parse({
+      id: "manual",
+      kind: "l1",
+      adapter: "generic-download",
+      root: "/inbox",
+    }),
     targetPath: `/vault/Workspace/Documents/${name}`,
-  } as unknown as PlannedFile;
+    sourceSize: 128,
+    sourceMtimeMs: 1_000,
+  };
 }
 
 describe("PlanStore", () => {

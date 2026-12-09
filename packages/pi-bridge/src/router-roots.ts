@@ -34,10 +34,7 @@ export function scopedRouterRoots(): string[] | undefined {
   return contextStorage.getStore()?.roots;
 }
 
-export function withRouterContext<T>(
-  context: RouterToolContext,
-  operation: () => Promise<T>,
-): Promise<T> {
+export function withRouterContext<T>(context: RouterToolContext, operation: () => Promise<T>): Promise<T> {
   return contextStorage.run(context, operation);
 }
 

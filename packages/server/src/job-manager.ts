@@ -2,8 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 
 import { isInsideRoot, type SourcePolicy } from "@pifv/shared";
-import type { JobRecord, ScanDirectoryReport } from "@pifv/api-contract";
-import { StartScanRequestSchema } from "@pifv/api-contract";
+import type { JobRecord, ScanDirectoryReport, StartScanRequestSchema } from "@pifv/api-contract";
 import { scanDirectory, type PipelineRuntime, type ScanHooks } from "@pifv/pipeline";
 import {
   createAdapter,
@@ -50,7 +49,7 @@ function buildScanHooks(runtime: PipelineRuntime, adapterCache: Map<string, Sour
         const stable = await waitForDirStable(entry.path, {
           stabilityMs: runtime.config.agent.watcher.stabilityMs,
           pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
-          stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+          timeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
           ...(options.signal ? { signal: options.signal } : {}),
         });
         return { path: stable.path, size: stable.size, mtimeMs: stable.mtimeMs };
@@ -58,7 +57,7 @@ function buildScanHooks(runtime: PipelineRuntime, adapterCache: Map<string, Sour
       const stable = await waitForStable(entry.path, {
         stabilityMs: runtime.config.agent.watcher.stabilityMs,
         pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
-        stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+        timeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
         ...(options.signal ? { signal: options.signal } : {}),
       });
       return { path: stable.path, size: stable.size, mtimeMs: stable.mtimeMs };

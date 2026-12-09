@@ -247,8 +247,6 @@ describe("source depth safety", () => {
       "utf8",
     );
 
-    await expect(loadProjectConfig({ configDir })).rejects.toThrow(
-      /cache-store sources are audit-only/,
-    );
+    await expect(loadProjectConfig({ configDir })).rejects.toThrow(/cache-store sources are audit-only/);
   });
 });

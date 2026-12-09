@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type { SourcePolicy } from "@pifv/shared";
-import { SourcePolicySchema } from "@pifv/shared";
+import { SourcePolicySchema, ignoreExpectedError } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -133,9 +133,7 @@ describe("source adapters", () => {
   });
 
   it("uses copy for the WeChat stub and filters cache/thumbnail paths", () => {
-    const adapter = new WeChatStubAdapter(
-      policy({ kind: "l2", adapter: "wechat-stub", strategy: "copy" }),
-    );
+    const adapter = new WeChatStubAdapter(policy({ kind: "l2", adapter: "wechat-stub", strategy: "copy" }));
     expect(adapter.defaultStrategy).toBe("copy");
     expect(adapter.shouldIgnore("D:\\WeChat\\cache\\voice.dat")).toBe(true);
     expect(adapter.shouldIgnore("D:\\WeChat\\FileStorage\\thumb\\a.jpg")).toBe(true);
@@ -269,8 +267,9 @@ describe("L2 entry classification and context", () => {
     try {
       await symlink(outside, path.join(tempDir, "linked"), "junction");
       linked = true;
-    } catch {
+    } catch (symlinkError) {
       // Symlink creation may be unavailable in locked-down environments.
+      ignoreExpectedError(symlinkError);
     }
 
     try {
@@ -442,12 +441,13 @@ describe("watcher scheduling", () => {
         stabilityMs: 40,
         pollIntervalMs: 15,
         stabilityTimeoutMs: 5_000,
-        onEvent: async (event) => {
+        onEvent: (event) => {
           events.push({
             path: event.path,
             entryType: event.entryType,
             ...(event.companionPaths ? { companionPaths: event.companionPaths } : {}),
           });
+          return Promise.resolve();
         },
         onError: (err) => errors.push(err),
       });

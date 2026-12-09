@@ -4,11 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { FsGuardError, initSandbox } from "@pifv/fs-guard";
-import {
-  CacheGovernanceService,
-  createL2Fixtures,
-  createRuntime,
-} from "@pifv/pipeline";
+import { CacheGovernanceService, createL2Fixtures, createRuntime } from "@pifv/pipeline";
 import { loadProjectConfig } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -35,6 +31,11 @@ async function expectGuardError(promise: () => Promise<unknown>, code: string): 
   }
 }
 
+function must<T>(value: T | undefined | null, label = "value"): T {
+  if (value == null) throw new Error(`Expected ${label} to be defined`);
+  return value;
+}
+
 describe("L2 cache governance", () => {
   let tempDir: string;
   let env: TestEnvironment | undefined;
@@ -46,13 +47,13 @@ describe("L2 cache governance", () => {
     env = await createTestEnvironment(tempDir, { kind: "l2", strategy: "copy" });
     const fixtures = await createL2Fixtures({ sandboxRoot: env.sandboxRoot });
     cacheRoot = fixtures.root;
-    const source = env.config.sources.sources[0]!;
+    const source = must(env.config.sources.sources[0], "source");
     source.root = cacheRoot;
     source.software = "WeChat";
     service = new CacheGovernanceService({
       config: env.config,
       ledger: env.ledger,
-      checkLocked: async () => false,
+      checkLocked: () => Promise.resolve(false),
     });
   });
 
@@ -71,7 +72,7 @@ describe("L2 cache governance", () => {
     });
 
     expect(report.sources).toHaveLength(1);
-    const source = report.sources[0]!;
+    const source = must(report.sources[0], "audit source");
     expect(source.status).toBe("ok");
     expect(source.software).toBe("WeChat");
     expect(source.overThreshold).toBe(true);
@@ -98,13 +99,16 @@ describe("L2 cache governance", () => {
     expect(byName.has("WeChat_Setup.part")).toBe(false);
     expect(byName.has("cold-asset.pdf")).toBe(false);
 
-    const hotSidecar = report.sources[0]!.entries.find((entry) =>
+    const hotSidecar = must(report.sources[0], "audit source").entries.find((entry) =>
       entry.path.endsWith("holiday-hot.jpg.json"),
     );
     expect(hotSidecar?.disposition).toBe("protected");
     expect(hotSidecar?.reason).toContain("companion pair");
 
-    const thumbnails = source.subtypes.find((entry) => entry.subtype === "thumbnails")!;
+    const thumbnails = must(
+      source.subtypes.find((entry) => entry.subtype === "thumbnails"),
+      "thumbnails subtype",
+    );
     expect(thumbnails.files).toBeGreaterThanOrEqual(3);
     expect(thumbnails.coldFiles).toBeGreaterThanOrEqual(2);
     expect(thumbnails.releasableFiles).toBeGreaterThanOrEqual(2);
@@ -115,8 +119,9 @@ describe("L2 cache governance", () => {
   });
 
   it("skips asset-oriented L2 sources by default but audits them when explicitly selected", async () => {
-    const source = env!.config.sources.sources[0]!;
-    env!.config.sources.sources.push({
+    const activeEnv = must(env, "env");
+    const source = must(activeEnv.config.sources.sources[0], "source");
+    activeEnv.config.sources.sources.push({
       ...source,
       id: "l2-asset-vault",
       adapter: "cloud-drive",
@@ -134,29 +139,29 @@ describe("L2 cache governance", () => {
   });
 
   it("stages a reversible observation, undoes it, and releases only after the deadline", async () => {
+    const activeEnv = must(env, "env");
     const dryRun = await service.stage({ dryRun: true });
     expect(dryRun.dryRun).toBe(true);
     expect(dryRun.totals.files).toBeGreaterThan(0);
     expect(dryRun.txId).toBeUndefined();
-    expect(env!.ledger.stats().transactions).toBe(0);
+    expect(activeEnv.ledger.stats().transactions).toBe(0);
     const coldImage = path.join(cacheRoot, "Image", "2025-08", "holiday-cold.jpg");
     expect(await pathExists(coldImage)).toBe(true);
 
     const staged = await service.stage();
-    expect(staged.txId).toBeTruthy();
+    const stagedTxId = must(staged.txId, "staged txId");
+    const stagedManifestPath = must(staged.manifestPath, "manifestPath");
     expect(staged.totals.files).toBeGreaterThan(0);
     expect(staged.observationDir).toBeTruthy();
     expect(await pathExists(coldImage)).toBe(false);
-    expect(
-      await pathExists(path.join(cacheRoot, "Image", "2026-12", "holiday-hot.jpg")),
-    ).toBe(true);
+    expect(await pathExists(path.join(cacheRoot, "Image", "2026-12", "holiday-hot.jpg"))).toBe(true);
     expect(await pathExists(path.join(cacheRoot, "config", "account.db"))).toBe(true);
 
-    const observation = env!.ledger.getCacheObservation(staged.txId!);
+    const observation = activeEnv.ledger.getCacheObservation(stagedTxId);
     expect(observation?.status).toBe("observing");
     expect(observation?.fileCount).toBe(staged.staged.length);
     expect(observation?.releaseAfter).toBe(staged.releaseAfter);
-    const manifest = JSON.parse(await readFile(staged.manifestPath!, "utf8")) as {
+    const manifest = JSON.parse(await readFile(stagedManifestPath, "utf8")) as {
       status: string;
       entries: Array<{ status: string }>;
     };
@@ -167,44 +172,45 @@ describe("L2 cache governance", () => {
     expect(status.summary.observing).toBe(1);
     expect(status.observations[0]?.due).toBe(false);
 
-    const undo = await env!.executor.undo(staged.txId!);
+    const undo = await activeEnv.executor.undo(stagedTxId);
     expect(undo.restored.length).toBe(staged.staged.length);
     expect(undo.feedback).toHaveLength(0);
     expect(await pathExists(coldImage)).toBe(true);
-    expect(env!.ledger.getCacheObservation(staged.txId!)?.status).toBe("restored");
+    expect(activeEnv.ledger.getCacheObservation(stagedTxId)?.status).toBe("restored");
 
     const second = await service.stage();
-    expect(second.txId).toBeTruthy();
+    const secondTxId = must(second.txId, "second txId");
+    const secondReleaseAfter = must(second.releaseAfter, "second releaseAfter");
+    const secondObservationDir = must(second.observationDir, "second observationDir");
+    await expectGuardError(() => service.release(secondTxId, { confirm: true }), "CACHE_OBSERVATION_NOT_DUE");
     await expectGuardError(
-      () => service.release(second.txId!, { confirm: true }),
-      "CACHE_OBSERVATION_NOT_DUE",
-    );
-    await expectGuardError(
-      () => service.release(second.txId!, { confirm: false, now: second.releaseAfter! + 1 }),
+      () => service.release(secondTxId, { confirm: false, now: secondReleaseAfter + 1 }),
       "CACHE_OBSERVATION_CONFIRM_REQUIRED",
     );
 
-    const released = await service.release(second.txId!, {
+    const released = await service.release(secondTxId, {
       confirm: true,
-      now: second.releaseAfter! + 1,
+      now: secondReleaseAfter + 1,
     });
     expect(released.releasedFiles).toBe(second.staged.length);
-    expect(await pathExists(second.observationDir!)).toBe(false);
-    expect(env!.ledger.getCacheObservation(second.txId!)?.status).toBe("released");
+    expect(await pathExists(secondObservationDir)).toBe(false);
+    expect(activeEnv.ledger.getCacheObservation(secondTxId)?.status).toBe("released");
     expect(await pathExists(coldImage)).toBe(false);
   });
 
   it("never stages a locked candidate", async () => {
-    const source = env!.config.sources.sources[0]!;
+    const activeEnv = must(env, "env");
+    const source = must(activeEnv.config.sources.sources[0], "source");
     source.root = cacheRoot;
     const lockedService = new CacheGovernanceService({
-      config: env!.config,
-      ledger: env!.ledger,
-      checkLocked: async (filePath) =>
-        filePath.endsWith("holiday-cold.jpg") ? true : false,
+      config: activeEnv.config,
+      ledger: activeEnv.ledger,
+      checkLocked: (filePath) => Promise.resolve(filePath.endsWith("holiday-cold.jpg")),
     });
     const report = await lockedService.audit({ includeEntries: true, maxEntries: 1_000 });
-    const locked = report.sources[0]!.entries.find((entry) => entry.path.endsWith("holiday-cold.jpg"));
+    const locked = must(report.sources[0], "audit source").entries.find((entry) =>
+      entry.path.endsWith("holiday-cold.jpg"),
+    );
     expect(locked?.disposition).toBe("locked");
     expect(report.manifest.candidates.some((entry) => entry.path.endsWith("holiday-cold.jpg"))).toBe(false);
   });
@@ -250,10 +256,11 @@ describe("explicitly selected disabled L2 fixtures", () => {
 
     const second = await createRuntime(config, { routerMode: "mock" });
     try {
-      const undo = await second.executor.undo(txId!);
+      const stagedTxId = must(txId, "txId");
+      const undo = await second.executor.undo(stagedTxId);
       expect(undo.restored.length).toBeGreaterThan(0);
       expect(await pathExists(coldImage)).toBe(true);
-      expect(second.ledger.getCacheObservation(txId!)?.status).toBe("restored");
+      expect(second.ledger.getCacheObservation(stagedTxId)?.status).toBe("restored");
     } finally {
       await second.close();
     }

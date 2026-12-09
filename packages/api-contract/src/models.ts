@@ -141,6 +141,8 @@ export const HealthResponseSchema = z.object({
   authRequired: z.boolean(),
 });
 
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
 export const StreamTicketScopeSchema = z.enum(["events", "file-preview"]);
 
 export const StreamTicketRequestSchema = z.object({
@@ -810,7 +812,10 @@ export const SafeDirectoryGovernancePatchSchema = z
     newDirConfidenceThreshold: z.number().min(0).max(1).optional(),
     requireConfirmationForNewDirs: z.boolean().optional(),
     topLevelAllowlist: z.array(z.string().min(1)).optional(),
-    synonymGroups: z.array(z.array(z.string().min(1).max(80)).min(2).max(20)).max(100).optional(),
+    synonymGroups: z
+      .array(z.array(z.string().min(1).max(80)).min(2).max(20))
+      .max(100)
+      .optional(),
   })
   .strict();
 
@@ -1011,6 +1016,34 @@ export const CopilotDeleteSessionResponseSchema = z.object({
   sessionId: z.string().min(1),
   deleted: z.boolean(),
 });
+
+// ---------------------------------------------------------------------------
+// Convenience inferred types for server implementations and SDK consumers
+// ---------------------------------------------------------------------------
+
+export type WatcherStatus = z.infer<typeof WatcherStatusSchema>;
+export type JobRecord = z.infer<typeof JobRecordSchema>;
+export type ScanDirectoryReport = z.infer<typeof ScanDirectoryReportSchema>;
+export type ScanOutcome = z.infer<typeof ScanOutcomeSchema>;
+export type StartScanRequest = z.infer<typeof StartScanRequestSchema>;
+export type CreatePlanRequest = z.infer<typeof CreatePlanRequestSchema>;
+export type PlannedFile = z.infer<typeof PlannedFileSchema>;
+export type SkippedFile = z.infer<typeof SkippedFileSchema>;
+export type StoredPlan = z.infer<typeof StoredPlanSchema>;
+export type ApplyPlanResponse = z.infer<typeof ApplyPlanResponseSchema>;
+export type CopilotDriver = z.infer<typeof CopilotDriverSchema>;
+export type CopilotMessage = z.infer<typeof CopilotMessageSchema>;
+export type CopilotMessageResponse = z.infer<typeof CopilotMessageResponseSchema>;
+export type CopilotSession = z.infer<typeof CopilotSessionSchema>;
+export type CopilotDeleteSessionResponse = z.infer<typeof CopilotDeleteSessionResponseSchema>;
+export type CreateCopilotSessionRequest = z.infer<typeof CreateCopilotSessionRequestSchema>;
+export type CopilotMessageRequest = z.infer<typeof CopilotMessageRequestSchema>;
+export type ResolveCopilotApprovalRequest = z.infer<typeof ResolveCopilotApprovalRequestSchema>;
+export type SkillValidationResult = z.infer<typeof SkillValidationResultSchema>;
+export type SkillsListResponse = z.infer<typeof SkillsListResponseSchema>;
+export type SourcesListResponse = z.infer<typeof SourcesListResponseSchema>;
+export type ConfigResponse = z.infer<typeof ConfigResponseSchema>;
+export type TaxonomyResponse = z.infer<typeof TaxonomyResponseSchema>;
 
 // Re-export shared constants/schemas useful to downstream consumers
 export {

@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   PythonSidecarPool,
   SidecarPoolError,
+  ignoreExpectedError,
   meaningfulFileNameTokens,
   type ExtractionConfig,
   type FileProfile,
@@ -156,8 +157,9 @@ function killTree(pid: number | undefined): void {
   }
   try {
     process.kill(pid, "SIGKILL");
-  } catch {
+  } catch (killError) {
     // already gone
+    ignoreExpectedError(killError);
   }
 }
 
@@ -256,11 +258,7 @@ export class ExtractorClient {
    * third. A missing uv, a timeout, a nonzero exit or malformed JSON all degrade
    * instead of failing the file processing run.
    */
-  async extract(
-    filePath: string,
-    knownSha256?: string,
-    options: ExtractOptions = {},
-  ): Promise<FileProfile> {
+  async extract(filePath: string, knownSha256?: string, options: ExtractOptions = {}): Promise<FileProfile> {
     const resolved = path.resolve(filePath);
     let sidecarError: unknown;
 
@@ -306,10 +304,7 @@ export class ExtractorClient {
       if (error instanceof SidecarPoolError && error.code === "TIMEOUT") {
         throw new ExtractorError("TIMEOUT", error.message);
       }
-      const hashArgs = [
-        ...(knownSha256 ? ["--sha256", knownSha256] : []),
-        ...(light ? ["--light"] : []),
-      ];
+      const hashArgs = [...(knownSha256 ? ["--sha256", knownSha256] : []), ...(light ? ["--light"] : [])];
       const result = await this.runPythonDirectly(filePath, hashArgs);
       parsed = parseProfileOutput(result.stdout);
     }
@@ -340,7 +335,12 @@ export class ExtractorClient {
     sidecarError?: unknown,
     knownSha256?: string,
   ): Promise<FileProfile> {
-    const reason = sidecarError instanceof Error ? sidecarError.message : sidecarError ? String(sidecarError) : "";
+    const reason =
+      sidecarError instanceof Error
+        ? sidecarError.message
+        : typeof sidecarError === "string" || typeof sidecarError === "number"
+          ? String(sidecarError)
+          : "";
     const warnings = reason ? [`Python extractor unavailable: ${reason.slice(0, 500)}`] : [];
 
     let info;
@@ -379,7 +379,10 @@ export class ExtractorClient {
       } catch (error) {
         warnings.push(`Preview read failed: ${String(error)}`);
       }
-    } else if ((ext === ".zip" || ext === ".jar" || ext === ".xpi" || ext === ".epub") && info.size <= 32 * 1024 * 1024) {
+    } else if (
+      (ext === ".zip" || ext === ".jar" || ext === ".xpi" || ext === ".epub") &&
+      info.size <= 32 * 1024 * 1024
+    ) {
       try {
         const handle = await open(filePath, "r");
         try {
@@ -392,8 +395,9 @@ export class ExtractorClient {
         } finally {
           await handle.close();
         }
-      } catch {
+      } catch (zipError) {
         // Ignore malformed zip in fallback
+        ignoreExpectedError(zipError);
       }
     }
 
@@ -423,10 +427,7 @@ export async function buildBasicProfile(filePath: string): Promise<FileProfile> 
     throw new ExtractorError("EXIT", `Only regular files are supported: ${filePath}`);
   }
   const { sha256File } = await import("@pifv/fs-guard");
-  const [sha256, contentSniff] = await Promise.all([
-    sha256File(resolved),
-    sniffFileContent(resolved),
-  ]);
+  const [sha256, contentSniff] = await Promise.all([sha256File(resolved), sniffFileContent(resolved)]);
   const warnings = contentSniff.mismatch
     ? [
         `Content does not match extension ${path.extname(resolved) || "(none)"}: bytes look like ${contentSniff.kind}.`,
@@ -479,8 +480,8 @@ export async function buildDirectoryProfile(dirPath: string): Promise<FileProfil
   let dirCount = 0;
 
   const queue: Array<{ dir: string; depth: number }> = [{ dir: resolved, depth: 0 }];
-  while (queue.length > 0 && sampleEntries.length < 40) {
-    const current = queue.shift()!;
+  let current: { dir: string; depth: number } | undefined;
+  while (sampleEntries.length < 40 && (current = queue.shift()) !== undefined) {
     let entries;
     try {
       entries = await readdir(current.dir, { withFileTypes: true });
@@ -505,15 +506,13 @@ export async function buildDirectoryProfile(dirPath: string): Promise<FileProfil
         if (DIRECTORY_PROJECT_MARKERS.has(lower)) {
           projectMarkers.push(rel);
         }
-        if (
-          !readmeSnippet &&
-          (lower === "readme.md" || lower === "readme.txt" || lower === "package.json")
-        ) {
+        if (!readmeSnippet && (lower === "readme.md" || lower === "readme.txt" || lower === "package.json")) {
           try {
             const raw = await readFile(full, "utf8");
             readmeSnippet = raw.replace(/\0/g, "").slice(0, 1200).trim();
-          } catch {
+          } catch (snippetError) {
             // ignore unreadable snippet
+            ignoreExpectedError(snippetError);
           }
         }
       }

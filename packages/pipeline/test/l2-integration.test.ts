@@ -11,7 +11,7 @@ import { createTestEnvironment, type TestEnvironment } from "./helpers.js";
 function fixedRouter(plan: Omit<ActionPlan, "sourcePath">): SemanticRouter {
   return {
     id: "mock",
-    classify: async (input) => ({ ...plan, sourcePath: input.profile.path }),
+    classify: (input) => Promise.resolve({ ...plan, sourcePath: input.profile.path }),
   };
 }
 

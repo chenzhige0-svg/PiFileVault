@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
-import { StreamTicketScopeSchema } from "@pifv/api-contract";
+import type { StreamTicketScopeSchema } from "@pifv/api-contract";
 import type { z } from "zod";
 
 type StreamTicketScope = z.infer<typeof StreamTicketScopeSchema>;
@@ -81,13 +81,14 @@ export class AuthService {
   ): "ok" | "invalid" | "expired" | "scope" {
     if (!this.required) return "ok";
     if (!ticket) return "invalid";
-    this.prune();
     const record = this.tickets.get(ticket);
     if (!record) return "invalid";
     if (record.expiresAt <= this.now()) {
       this.tickets.delete(ticket);
+      this.prune();
       return "expired";
     }
+    this.prune();
     if (record.scope !== scope) return "scope";
     if (scope === "file-preview") {
       if (record.fileId === undefined || fileId === undefined || record.fileId !== fileId) {

@@ -94,9 +94,7 @@ function findMatchingExistingSubdir(
   haystack: string,
   profile: RouterInput["profile"],
 ): string | undefined {
-  const candidates = input.existingDirs.filter(
-    (dir) => dir.path.split("/").filter(Boolean).length >= 3,
-  );
+  const candidates = input.existingDirs.filter((dir) => dir.path.split("/").filter(Boolean).length >= 3);
   if (candidates.length === 0) return undefined;
 
   const fileTokens = new Set([
@@ -148,7 +146,8 @@ function findMatchingExistingSubdir(
   return bestPath;
 }
 
-const CODE_MANIFESTS = /(^|\/)(package\.json|pyproject\.toml|cargo\.toml|go\.mod|requirements\.txt|pom\.xml|build\.gradle)$/i;
+const CODE_MANIFESTS =
+  /(^|\/)(package\.json|pyproject\.toml|cargo\.toml|go\.mod|requirements\.txt|pom\.xml|build\.gradle)$/i;
 const CODE_SOURCE = /\.(ts|tsx|js|jsx|py|rs|go|java|kt|c|cpp|cs|rb|php)$/i;
 
 /**
@@ -373,7 +372,11 @@ function safeNamePart(value: string, max = 80): string {
  * Deterministic offline semantic rename. Only low-information names are
  * touched, and only when the adapter supplied a stable subject or project.
  */
-function contextTargetName(profile: { name: string; ext: string; sourceContext?: SourceContext }): string | undefined {
+function contextTargetName(profile: {
+  name: string;
+  ext: string;
+  sourceContext?: SourceContext;
+}): string | undefined {
   const context = profile.sourceContext;
   if (!context || !isLowInformationFileName(profile.name)) return undefined;
   const extension = profile.ext || "";
@@ -402,7 +405,11 @@ function contextTargetName(profile: { name: string; ext: string; sourceContext?:
 export class MockRouter implements SemanticRouter {
   readonly id = "mock" as const;
 
-  async classify(input: RouterInput): Promise<ActionPlan> {
+  classify(input: RouterInput): Promise<ActionPlan> {
+    return Promise.resolve(this.classifySync(input));
+  }
+
+  private classifySync(input: RouterInput): ActionPlan {
     const { profile } = input;
     const targetName = contextTargetName(profile);
     const learned = this.learnedPlan(input);
@@ -416,7 +423,8 @@ export class MockRouter implements SemanticRouter {
       };
     }
 
-    const evidence = `${profile.name} ${profile.textPreview} ${metadataEvidence(profile.metadata).join(" ")} ${sourceContextEvidence(profile.sourceContext).join(" ")}`.toLowerCase();
+    const evidence =
+      `${profile.name} ${profile.textPreview} ${metadataEvidence(profile.metadata).join(" ")} ${sourceContextEvidence(profile.sourceContext).join(" ")}`.toLowerCase();
     const haystack = evidence;
 
     const existingSubdir = findMatchingExistingSubdir(input, haystack, profile);
@@ -460,9 +468,17 @@ export class MockRouter implements SemanticRouter {
       : [];
     const codeEntries = entries.filter((entry) => CODE_MANIFESTS.test(entry) || CODE_SOURCE.test(entry));
     if (codeEntries.length >= 2 || entries.some((entry) => CODE_MANIFESTS.test(entry))) {
-      return this.plan(profile.path, "Workspace/Code", "Code", 0.86, [
-        `archive contents look like a code project (${codeEntries.slice(0, 3).join(", ") || "manifest found"})`,
-      ], ["code"], targetName);
+      return this.plan(
+        profile.path,
+        "Workspace/Code",
+        "Code",
+        0.86,
+        [
+          `archive contents look like a code project (${codeEntries.slice(0, 3).join(", ") || "manifest found"})`,
+        ],
+        ["code"],
+        targetName,
+      );
     }
 
     const extension = profile.ext.toLowerCase();
@@ -470,7 +486,10 @@ export class MockRouter implements SemanticRouter {
       const markers = Array.isArray(profile.metadata.projectMarkers)
         ? profile.metadata.projectMarkers.filter((entry): entry is string => typeof entry === "string")
         : [];
-      if (markers.length > 0 || /\b(src|tsconfig|package\.json|pyproject\.toml|cargo\.toml)\b/i.test(haystack)) {
+      if (
+        markers.length > 0 ||
+        /\b(src|tsconfig|package\.json|pyproject\.toml|cargo\.toml)\b/i.test(haystack)
+      ) {
         return this.plan(
           profile.path,
           "Workspace/Code",
@@ -532,33 +551,70 @@ export class MockRouter implements SemanticRouter {
       }
     }
     if (CODE_EXTENSIONS.has(extension)) {
-      return this.plan(profile.path, "Workspace/Code", "Code", 0.84, ["Source code extension"], ["code"], targetName);
+      return this.plan(
+        profile.path,
+        "Workspace/Code",
+        "Code",
+        0.84,
+        ["Source code extension"],
+        ["code"],
+        targetName,
+      );
     }
 
     const group = extensionGroup(extension);
     if (group) {
-      return this.plan(profile.path, group.targetDir, group.category, group.confidence, [group.reason], [], targetName);
+      return this.plan(
+        profile.path,
+        group.targetDir,
+        group.category,
+        group.confidence,
+        [group.reason],
+        [],
+        targetName,
+      );
     }
 
     if (extension === ".exe") {
-      return this.plan(profile.path, "Workspace/Software/Portable", "Software/Portable", 0.78, [
-        "Executable without an installer or portable name",
-        "Treating it as portable software; the semantic router should confirm",
-      ], [], targetName);
+      return this.plan(
+        profile.path,
+        "Workspace/Software/Portable",
+        "Software/Portable",
+        0.78,
+        [
+          "Executable without an installer or portable name",
+          "Treating it as portable software; the semantic router should confirm",
+        ],
+        [],
+        targetName,
+      );
     }
 
     const mimePrefix = profile.mime.split("/")[0];
     if (mimePrefix === "text") {
-      return this.plan(profile.path, "Workspace/Documents/Text", "Documents/Text", 0.72, [
-        `Text MIME type ${profile.mime}`,
-        "No stronger extension or keyword signal",
-      ], [], targetName);
+      return this.plan(
+        profile.path,
+        "Workspace/Documents/Text",
+        "Documents/Text",
+        0.72,
+        [`Text MIME type ${profile.mime}`, "No stronger extension or keyword signal"],
+        [],
+        targetName,
+      );
     }
 
-    return this.plan(profile.path, "Workspace/Unsorted", "Unsorted", 0.3, [
-      `Unknown extension "${profile.ext || "<none>"}" and no keyword match`,
-      "Low confidence routes to _Review in the pipeline",
-    ], [], targetName);
+    return this.plan(
+      profile.path,
+      "Workspace/Unsorted",
+      "Unsorted",
+      0.3,
+      [
+        `Unknown extension "${profile.ext || "<none>"}" and no keyword match`,
+        "Low confidence routes to _Review in the pipeline",
+      ],
+      [],
+      targetName,
+    );
   }
 
   /**
@@ -598,9 +654,7 @@ export class MockRouter implements SemanticRouter {
       category: chosen.category ?? categoryFromTargetDir(chosen.correctedDir),
       confidence: 0.82,
       strategy: "move",
-      reasons: [
-        `Matched a recent ${chosen.kind} correction${chosen.reason ? `: ${chosen.reason}` : ""}`,
-      ],
+      reasons: [`Matched a recent ${chosen.kind} correction${chosen.reason ? `: ${chosen.reason}` : ""}`],
       tags: chosen.tags ?? [],
       review: false,
       router: "mock",
@@ -623,9 +677,7 @@ export class MockRouter implements SemanticRouter {
       category,
       confidence,
       strategy: "move",
-      reasons: targetName
-        ? [...reasons, "source context supplied a stable targetName"]
-        : reasons,
+      reasons: targetName ? [...reasons, "source context supplied a stable targetName"] : reasons,
       tags,
       review: false,
       router: "mock",

@@ -38,9 +38,9 @@ describe("configuration hot reload", () => {
     const calls: RouterInput[] = [];
     const router: SemanticRouter = {
       id: "mock",
-      async classify(input) {
+      classify(input) {
         calls.push(input);
-        return {
+        return Promise.resolve({
           sourcePath: input.profile.path,
           targetDir: "Workspace/Documents/PDF",
           category: "Documents/PDF",
@@ -50,7 +50,7 @@ describe("configuration hot reload", () => {
           tags: [],
           review: false,
           router: "mock",
-        };
+        });
       },
     };
     env = await createTestEnvironment(tempDir, { router });

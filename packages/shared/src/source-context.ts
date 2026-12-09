@@ -88,10 +88,7 @@ export function evaluateSourceLifecycle(
  * never become moves, and `lifecycle-archive` is always reduced to
  * copy/hardlink/index-only before reaching fs-guard.
  */
-export function resolveSourceStrategy(
-  policy: SourcePolicy,
-  context?: SourceContext,
-): ConcreteSourceStrategy {
+export function resolveSourceStrategy(policy: SourcePolicy, context?: SourceContext): ConcreteSourceStrategy {
   const entryClass = context?.entryClass ?? (policy.role === "cache" ? "cache" : "asset");
 
   if (policy.kind === "l2") {

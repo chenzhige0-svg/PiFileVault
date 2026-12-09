@@ -1,4 +1,5 @@
 export * from "./schemas.js";
+export * from "./atomic-write.js";
 export * from "./adapter-presets.js";
 export * from "./bibliographic.js";
 export * from "./source-context.js";

@@ -298,10 +298,7 @@ export function isInsideWorkspaceDir(targetDir: string, workspaceDir: string): b
 }
 
 /** Canonical word tokens used to detect "same meaning, different spelling". */
-export function directoryNameTokens(
-  name: string,
-  extraAliases?: Readonly<Record<string, string>>,
-): string[] {
+export function directoryNameTokens(name: string, extraAliases?: Readonly<Record<string, string>>): string[] {
   const normalized = name.normalize("NFKC").trim();
   const wholeLower = normalized.toLowerCase();
   const whole = extraAliases?.[wholeLower] ?? TOKEN_ALIASES[wholeLower];
@@ -313,10 +310,7 @@ export function directoryNameTokens(
     .filter(Boolean);
 }
 
-export function directoryNameKey(
-  name: string,
-  extraAliases?: Readonly<Record<string, string>>,
-): string {
+export function directoryNameKey(name: string, extraAliases?: Readonly<Record<string, string>>): string {
   return directoryNameTokens(name, extraAliases).join("");
 }
 
@@ -419,8 +413,7 @@ export function evaluateDirectoryTarget(input: DirectoryGovernanceInput): Direct
   const actualParentPath = segments.slice(0, -1).join("/");
   const actualParent = existingByPath.get(actualParentPath.toLowerCase());
   const canonicalParent = actualParent ? normalizeTargetDir(actualParent.path) : actualParentPath;
-  const canonicalTarget =
-    actualParentPath && newName ? `${canonicalParent}/${newName}` : targetDir;
+  const canonicalTarget = actualParentPath && newName ? `${canonicalParent}/${newName}` : targetDir;
 
   if (!input.policy.enabled) {
     return {

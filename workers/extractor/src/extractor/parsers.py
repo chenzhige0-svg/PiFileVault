@@ -11,6 +11,17 @@ from typing import Any
 
 from extractor.media import MEDIA_EXTENSIONS, parse_media, probe_media
 from extractor.ocr import try_ocr
+from extractor.optional_deps import (
+    PilImage,
+    load_docx,
+    load_openpyxl,
+    load_pil,
+    load_pptx,
+    load_py7zr,
+    load_pypdf,
+    load_pypdfium2,
+    load_rarfile,
+)
 
 # Entries whose text usually explains what an archive is. They are read inside
 # the ZIP without ever extracting it to disk.
@@ -125,14 +136,13 @@ def _parse_zip(path: str, warnings: list[str]) -> tuple[dict[str, Any], str]:
 
 def _parse_7z(path: str, warnings: list[str]) -> tuple[dict[str, Any], str]:
     try:
-        import py7zr  # type: ignore[import-not-found]
-        import py7zr.io  # type: ignore[import-not-found]
+        open_seven_zip, make_bytes_factory = load_py7zr()
     except ImportError:
         warnings.append("py7zr is not installed; 7z metadata extraction skipped")
         return {}, ""
 
     try:
-        with py7zr.SevenZipFile(path, mode="r") as archive:
+        with open_seven_zip(path, mode="r") as archive:
             infos = archive.list()
             entries = _prioritize_archive_names([info.filename for info in infos], _ARCHIVE_ENTRY_LIST_LIMIT)
             manifest_infos = [
@@ -145,7 +155,7 @@ def _parse_7z(path: str, warnings: list[str]) -> tuple[dict[str, Any], str]:
             manifest_chunks: list[str] = []
             if manifest_infos:
                 try:
-                    factory = py7zr.io.BytesIOFactory(limit=_ARCHIVE_ENTRY_READ_LIMIT)
+                    factory = make_bytes_factory(limit=_ARCHIVE_ENTRY_READ_LIMIT)
                     archive.extract(targets=[info.filename for info in manifest_infos], factory=factory)
                     for info in manifest_infos:
                         bio = factory.products.get(info.filename)
@@ -172,13 +182,13 @@ def _parse_7z(path: str, warnings: list[str]) -> tuple[dict[str, Any], str]:
 
 def _parse_rar(path: str, warnings: list[str]) -> tuple[dict[str, Any], str]:
     try:
-        import rarfile  # type: ignore[import-not-found]
+        open_rar = load_rarfile()
     except ImportError:
         warnings.append("rarfile is not installed; RAR metadata extraction skipped")
         return {}, ""
 
     try:
-        with rarfile.RarFile(path) as archive:
+        with open_rar(path) as archive:
             infos = archive.infolist()
             entries = _prioritize_archive_names([info.filename for info in infos], _ARCHIVE_ENTRY_LIST_LIMIT)
             manifest_chunks: list[str] = []
@@ -210,15 +220,15 @@ def _parse_rar(path: str, warnings: list[str]) -> tuple[dict[str, Any], str]:
         return {}, ""
 
 
-def _thumbnail(image: Any) -> dict[str, Any] | None:
+def _thumbnail(image: PilImage) -> dict[str, Any] | None:
     try:
-        from PIL import Image, ImageOps  # type: ignore[import-not-found]
+        image_mod, image_ops_mod, _ = load_pil()
 
-        thumb = ImageOps.exif_transpose(image).copy()
+        thumb = image_ops_mod.exif_transpose(image).copy()
         thumb.thumbnail((_IMAGE_PREVIEW_EDGE, _IMAGE_PREVIEW_EDGE))
         if thumb.mode in ("RGBA", "LA", "P"):
             rgba = thumb.convert("RGBA")
-            background = Image.new("RGB", rgba.size, (255, 255, 255))
+            background = image_mod.new("RGB", rgba.size, (255, 255, 255))
             background.paste(rgba, mask=rgba.split()[-1])
             thumb = background
         elif thumb.mode != "RGB":
@@ -237,9 +247,9 @@ def _thumbnail(image: Any) -> dict[str, Any] | None:
 
 def _render_pdf_page_image(
     path: str, page_index: int, warnings: list[str]
-) -> tuple[Any | None, dict[str, Any] | None]:
+) -> tuple[PilImage | None, dict[str, Any] | None]:
     try:
-        import pypdfium2 as pdfium  # type: ignore[import-not-found]
+        open_pdfium = load_pypdfium2()
     except ImportError:
         warnings.append("pypdfium2 is not installed; scanned PDF page preview skipped")
         return None, None
@@ -247,7 +257,7 @@ def _render_pdf_page_image(
     document = None
     page = None
     try:
-        document = pdfium.PdfDocument(path)
+        document = open_pdfium(path)
         page = document[page_index]
         width, height = page.get_size()
         scale = max(0.1, min(1.5, 1600 / max(width, height, 1)))
@@ -270,13 +280,13 @@ def _parse_pdf(
     path: str, max_chars: int, warnings: list[str], *, light: bool = False
 ) -> tuple[dict[str, Any], str]:
     try:
-        from pypdf import PdfReader  # type: ignore[import-not-found]
+        open_pdf = load_pypdf()
     except ImportError:
         warnings.append("pypdf is not installed; PDF text extraction skipped")
         return {}, ""
 
     try:
-        reader = PdfReader(path)
+        reader = open_pdf(path)
         pages = len(reader.pages)
         if reader.is_encrypted:
             try:
@@ -326,19 +336,17 @@ def _parse_docx(
     path: str, max_chars: int, warnings: list[str], *, light: bool = False
 ) -> tuple[dict[str, Any], str]:
     try:
-        import docx  # type: ignore[import-not-found]
+        open_docx = load_docx()
     except ImportError:
         warnings.append("python-docx is not installed; DOCX text extraction skipped")
         return {}, ""
 
     try:
-        document = docx.Document(path)
+        document = open_docx(path)
         para_cap = 25 if light else 200
         table_cap = 2 if light else 5
         row_cap = 4 if light else 10
-        paragraphs = [
-            paragraph.text for paragraph in document.paragraphs[:para_cap] if paragraph.text
-        ]
+        paragraphs = [paragraph.text for paragraph in document.paragraphs[:para_cap] if paragraph.text]
         table_lines: list[str] = []
         for table in document.tables[:table_cap]:
             for row in table.rows[:row_cap]:
@@ -367,14 +375,14 @@ def _parse_xlsx(
     path: str, max_chars: int, warnings: list[str], *, light: bool = False
 ) -> tuple[dict[str, Any], str]:
     try:
-        from openpyxl import load_workbook  # type: ignore[import-not-found]
+        open_workbook = load_openpyxl()
     except ImportError:
         warnings.append("openpyxl is not installed; XLSX text extraction skipped")
         return {}, ""
 
     workbook = None
     try:
-        workbook = load_workbook(path, read_only=True, data_only=True)
+        workbook = open_workbook(path, read_only=True, data_only=True)
         sheet_names = list(workbook.sheetnames)[: (2 if light else 20)]
         max_rows = 4 if light else 6
         previews: dict[str, list[list[str]]] = {}
@@ -382,9 +390,7 @@ def _parse_xlsx(
         for name in sheet_names:
             sheet = workbook[name]
             rows: list[list[str]] = []
-            for row in sheet.iter_rows(
-                min_row=1, max_row=max_rows, max_col=8, values_only=True
-            ):
+            for row in sheet.iter_rows(min_row=1, max_row=max_rows, max_col=8, values_only=True):
                 cells = [_cell_text(value) for value in row]
                 while cells and not cells[-1]:
                     cells.pop()
@@ -412,23 +418,19 @@ def _parse_pptx(
     path: str, max_chars: int, warnings: list[str], *, light: bool = False
 ) -> tuple[dict[str, Any], str]:
     try:
-        from pptx import Presentation  # type: ignore[import-not-found]
+        open_pptx = load_pptx()
     except ImportError:
         warnings.append("python-pptx is not installed; PPTX text extraction skipped")
         return {}, ""
 
     try:
-        presentation = Presentation(path)
+        presentation = open_pptx(path)
         slides = list(presentation.slides)[: (3 if light else 12)]
         titles: list[str] = []
         lines: list[str] = []
         for index, slide in enumerate(slides, start=1):
             title_shape = slide.shapes.title
-            title = (
-                title_shape.text.strip()
-                if title_shape is not None and title_shape.has_text_frame
-                else ""
-            )
+            title = title_shape.text.strip() if title_shape is not None and title_shape.has_text_frame else ""
             if title:
                 titles.append(title)
             body: list[str] = []
@@ -452,9 +454,7 @@ def _parse_pptx(
         return {}, ""
 
 
-def _parse_odf(
-    path: str, max_chars: int, warnings: list[str]
-) -> tuple[dict[str, Any], str]:
+def _parse_odf(path: str, max_chars: int, warnings: list[str]) -> tuple[dict[str, Any], str]:
     """Read ODF content.xml; the archive is opened, never extracted."""
     try:
         with zipfile.ZipFile(path) as archive:
@@ -480,13 +480,13 @@ def _parse_image(
     path: str, max_chars: int, warnings: list[str], *, light: bool = False
 ) -> tuple[dict[str, Any], str]:
     try:
-        from PIL import ExifTags, Image  # type: ignore[import-not-found]
+        image_mod, _, exif_tags_mod = load_pil()
     except ImportError:
         warnings.append("Pillow is not installed; image metadata and preview skipped")
         return {}, ""
 
     try:
-        with Image.open(path) as image:
+        with image_mod.open(path) as image:
             metadata: dict[str, Any] = {
                 "imageWidth": image.width,
                 "imageHeight": image.height,
@@ -495,8 +495,7 @@ def _parse_image(
             exif = image.getexif()
             if exif:
                 decoded = {
-                    ExifTags.TAGS.get(key, str(key)): value
-                    for key, value in list(exif.items())[:50]
+                    exif_tags_mod.TAGS.get(key, str(key)): value for key, value in list(exif.items())[:50]
                 }
                 metadata["exif"] = decoded
             preview = _thumbnail(image)
@@ -561,10 +560,10 @@ def probe_pdf(
     render_page: int | None = None,
     max_chars: int = 4_000,
 ) -> dict[str, Any]:
-    from pypdf import PdfReader  # type: ignore[import-not-found]
+    open_pdf = load_pypdf()
 
     warnings: list[str] = []
-    reader = PdfReader(path)
+    reader = open_pdf(path)
     pages = len(reader.pages)
     if reader.is_encrypted:
         reader.decrypt("")
@@ -610,9 +609,9 @@ def probe_office(
 ) -> dict[str, Any]:
     ext = os.path.splitext(path)[1].lower()
     if ext in {".xlsx", ".xlsm"}:
-        from openpyxl import load_workbook  # type: ignore[import-not-found]
+        open_workbook = load_openpyxl()
 
-        workbook = load_workbook(path, read_only=True, data_only=True)
+        workbook = open_workbook(path, read_only=True, data_only=True)
         try:
             names = list(workbook.sheetnames)
             selected = [sheet_name] if sheet_name and sheet_name in workbook.sheetnames else names[:5]
@@ -636,9 +635,9 @@ def probe_office(
             workbook.close()
 
     if ext == ".pptx":
-        from pptx import Presentation  # type: ignore[import-not-found]
+        open_pptx = load_pptx()
 
-        presentation = Presentation(path)
+        presentation = open_pptx(path)
         total = len(presentation.slides)
         start = max(1, slide_start)
         end = min(total, slide_end if slide_end is not None else min(total, start + 9))
@@ -646,11 +645,7 @@ def probe_office(
         for idx in range(start, end + 1):
             slide = presentation.slides[idx - 1]
             title_shape = slide.shapes.title
-            title = (
-                title_shape.text.strip()
-                if title_shape is not None and title_shape.has_text_frame
-                else ""
-            )
+            title = title_shape.text.strip() if title_shape is not None and title_shape.has_text_frame else ""
             body = [
                 shape.text.strip()
                 for shape in slide.shapes
@@ -666,9 +661,9 @@ def probe_office(
         }
 
     if ext == ".docx":
-        import docx  # type: ignore[import-not-found]
+        open_docx = load_docx()
 
-        document = docx.Document(path)
+        document = open_docx(path)
         all_paras = [p.text for p in document.paragraphs if p.text.strip()]
         start_idx = max(0, start_paragraph - 1)
         count = max(1, min(200, max_paragraphs))
@@ -688,9 +683,7 @@ def probe_office(
     raise ValueError(f"Unsupported office extension for probe_office: {ext}")
 
 
-def probe_archive(
-    path: str, *, entry: str | None = None, max_chars: int = 5_000
-) -> dict[str, Any]:
+def probe_archive(path: str, *, entry: str | None = None, max_chars: int = 5_000) -> dict[str, Any]:
     ext = os.path.splitext(path)[1].lower()
     if ext in {".zip", ".epub", ".jar", ".xpi"}:
         with zipfile.ZipFile(path) as archive:
@@ -720,10 +713,9 @@ def probe_archive(
             }
 
     if ext == ".7z":
-        import py7zr  # type: ignore[import-not-found]
-        import py7zr.io  # type: ignore[import-not-found]
+        open_seven_zip, make_bytes_factory = load_py7zr()
 
-        with py7zr.SevenZipFile(path, mode="r") as archive:
+        with open_seven_zip(path, mode="r") as archive:
             infos = archive.list()
             if not entry:
                 return {
@@ -739,7 +731,7 @@ def probe_archive(
                 raise KeyError(f"Entry not found: {entry}")
             if (matched.uncompressed or 0) > 512 * 1024:
                 raise ValueError("Archive entry exceeds 512 KB preview limit")
-            factory = py7zr.io.BytesIOFactory(limit=512 * 1024)
+            factory = make_bytes_factory(limit=512 * 1024)
             archive.extract(targets=[matched.filename], factory=factory)
             bio = factory.products.get(matched.filename)
             if bio is None:
@@ -754,9 +746,9 @@ def probe_archive(
             }
 
     if ext == ".rar":
-        import rarfile  # type: ignore[import-not-found]
+        open_rar = load_rarfile()
 
-        with rarfile.RarFile(path) as archive:
+        with open_rar(path) as archive:
             infos = archive.infolist()
             if not entry:
                 return {
@@ -785,10 +777,10 @@ def probe_archive(
 
 
 def probe_image(path: str, *, ocr: bool = True, max_chars: int = 2_500) -> dict[str, Any]:
-    from PIL import ExifTags, Image  # type: ignore[import-not-found]
+    image_mod, _, exif_tags_mod = load_pil()
 
     warnings: list[str] = []
-    with Image.open(path) as image:
+    with image_mod.open(path) as image:
         metadata: dict[str, Any] = {
             "imageWidth": image.width,
             "imageHeight": image.height,
@@ -797,8 +789,7 @@ def probe_image(path: str, *, ocr: bool = True, max_chars: int = 2_500) -> dict[
         exif = image.getexif()
         if exif:
             metadata["exif"] = {
-                ExifTags.TAGS.get(key, str(key)): value
-                for key, value in list(exif.items())[:50]
+                exif_tags_mod.TAGS.get(key, str(key)): value for key, value in list(exif.items())[:50]
             }
         ocr_text = try_ocr(image, max_chars, warnings) if ocr else ""
         return {

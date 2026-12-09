@@ -42,20 +42,80 @@ export interface ContentSniff {
 const HEADER_BYTES = 8_192;
 
 const ZIP_EXTENSIONS = new Set([
-  ".zip", ".jar", ".xpi", ".epub", ".docx", ".xlsx", ".pptx",
-  ".odt", ".ods", ".odp", ".apk", ".whl", ".vsix", ".crx",
+  ".zip",
+  ".jar",
+  ".xpi",
+  ".epub",
+  ".docx",
+  ".xlsx",
+  ".pptx",
+  ".odt",
+  ".ods",
+  ".odp",
+  ".apk",
+  ".whl",
+  ".vsix",
+  ".crx",
 ]);
 
 const OLE_EXTENSIONS = new Set([".doc", ".xls", ".ppt", ".msi", ".msg", ".pub", ".vsd"]);
 
 const TEXT_EXTENSIONS = new Set([
-  ".txt", ".md", ".markdown", ".rst", ".log", ".org", ".csv", ".tsv",
-  ".json", ".jsonl", ".yaml", ".yml", ".xml", ".html", ".htm", ".xhtml", ".svg",
-  ".css", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rs",
-  ".go", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php",
-  ".sh", ".ps1", ".bat", ".cmd", ".sql", ".toml", ".ini", ".cfg", ".conf",
-  ".env", ".gitignore", ".dockerfile", ".gradle", ".srt", ".vtt", ".ass",
-  ".ssa", ".sub", ".sbv",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".rst",
+  ".log",
+  ".org",
+  ".csv",
+  ".tsv",
+  ".json",
+  ".jsonl",
+  ".yaml",
+  ".yml",
+  ".xml",
+  ".html",
+  ".htm",
+  ".xhtml",
+  ".svg",
+  ".css",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".jsx",
+  ".py",
+  ".rs",
+  ".go",
+  ".java",
+  ".kt",
+  ".c",
+  ".cpp",
+  ".h",
+  ".hpp",
+  ".cs",
+  ".rb",
+  ".php",
+  ".sh",
+  ".ps1",
+  ".bat",
+  ".cmd",
+  ".sql",
+  ".toml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".env",
+  ".gitignore",
+  ".dockerfile",
+  ".gradle",
+  ".srt",
+  ".vtt",
+  ".ass",
+  ".ssa",
+  ".sub",
+  ".sbv",
 ]);
 
 const EXPECTED_BY_KIND: Partial<Record<ContentKind, Set<string>>> = {
@@ -115,7 +175,8 @@ function detectKind(buffer: Buffer): ContentKind {
   if (asciiAt(buffer, "RIFF") && asciiAt(buffer, "WEBP", 8)) return "webp";
   if (asciiAt(buffer, "RIFF") && (asciiAt(buffer, "WAVE", 8) || asciiAt(buffer, "AVI ", 8))) return "riff";
   if (startsWith(buffer, [0x42, 0x4d])) return "bmp";
-  if (startsWith(buffer, [0x49, 0x49, 0x2a, 0x00]) || startsWith(buffer, [0x4d, 0x4d, 0x00, 0x2a])) return "tiff";
+  if (startsWith(buffer, [0x49, 0x49, 0x2a, 0x00]) || startsWith(buffer, [0x4d, 0x4d, 0x00, 0x2a]))
+    return "tiff";
   if (asciiAt(buffer, "ftyp", 4)) return "mp4";
   if (asciiAt(buffer, "ID3")) return "mp3";
   if (asciiAt(buffer, "OggS")) return "ogg";
@@ -175,10 +236,7 @@ export async function sniffFileContent(filePath: string): Promise<ContentSniff> 
   const expected = EXPECTED_BY_KIND[kind];
   const mismatch = Boolean(expected && expected.size > 0 && !expected.has(extension));
   const dangerous =
-    mismatch &&
-    DANGEROUS_KINDS.has(kind) &&
-    !TEXT_EXTENSIONS.has(extension) &&
-    !expected?.has(extension);
+    mismatch && DANGEROUS_KINDS.has(kind) && !TEXT_EXTENSIONS.has(extension) && !expected?.has(extension);
   return { kind, mismatch, dangerous };
 }
 
@@ -188,7 +246,7 @@ export function contentSniffFromMetadata(metadata: Record<string, unknown>): Con
   const candidate = value as Partial<ContentSniff>;
   if (typeof candidate.kind !== "string") return undefined;
   return {
-    kind: candidate.kind as ContentKind,
+    kind: candidate.kind,
     mismatch: candidate.mismatch === true,
     dangerous: candidate.dangerous === true,
   };

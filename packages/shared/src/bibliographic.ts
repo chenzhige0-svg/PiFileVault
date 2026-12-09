@@ -47,7 +47,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function cleanText(value: string, max = MAX_FIELD_VALUE): string {
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 3)}...` : cleaned;
 }
 
@@ -148,7 +151,11 @@ function fieldsFromRecord(record: Record<string, unknown>): Record<string, strin
   return fields;
 }
 
-function metadataFromFields(format: BibliographicFormat, input: MetadataFields, file?: string): BibliographicMetadata | undefined {
+function metadataFromFields(
+  format: BibliographicFormat,
+  input: MetadataFields,
+  file?: string,
+): BibliographicMetadata | undefined {
   const meaningful =
     input.title ||
     input.creators?.length ||
@@ -230,7 +237,9 @@ function xmlValues(text: string, tag: string): string[] {
   const values: string[] = [];
   for (const match of text.matchAll(pattern)) {
     const raw = match[1] ?? "";
-    const value = decodeXml(raw.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    const value = decodeXml(raw.replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim();
     if (value) values.push(value);
   }
   return values;
@@ -257,20 +266,11 @@ function parseOpf(text: string, file: string): BibliographicMetadata | undefined
   }
 
   const title = xmlValues(text, "dc:title")[0] ?? xmlValues(text, "title")[0];
-  const creators = uniqueStrings([
-    ...xmlValues(text, "dc:creator"),
-    ...xmlValues(text, "creator"),
-  ]);
+  const creators = uniqueStrings([...xmlValues(text, "dc:creator"), ...xmlValues(text, "creator")]);
   const date = xmlValues(text, "dc:date")[0] ?? xmlValues(text, "date")[0] ?? metaFields["dcterms:modified"];
   const publisher = xmlValues(text, "dc:publisher")[0] ?? xmlValues(text, "publisher")[0];
-  const identifiers = uniqueStrings([
-    ...xmlValues(text, "dc:identifier"),
-    ...xmlValues(text, "identifier"),
-  ]);
-  const subjects = uniqueStrings([
-    ...xmlValues(text, "dc:subject"),
-    ...xmlValues(text, "subject"),
-  ]);
+  const identifiers = uniqueStrings([...xmlValues(text, "dc:identifier"), ...xmlValues(text, "identifier")]);
+  const subjects = uniqueStrings([...xmlValues(text, "dc:subject"), ...xmlValues(text, "subject")]);
   const itemType = xmlValues(text, "dc:type")[0] ?? xmlValues(text, "type")[0];
   const language = xmlValues(text, "dc:language")[0] ?? xmlValues(text, "language")[0];
   const description = xmlValues(text, "dc:description")[0] ?? xmlValues(text, "description")[0];
@@ -306,8 +306,10 @@ function unwrapJsonRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function jsonExportItems(value: unknown): unknown[] | undefined {
-  if (Array.isArray(value)) return value;
-  if (isRecord(value) && Array.isArray(value.items)) return value.items;
+  if (Array.isArray(value)) return value.map((item: unknown) => item);
+  if (isRecord(value) && Array.isArray(value.items)) {
+    return value.items.map((item: unknown) => item);
+  }
   return undefined;
 }
 
@@ -473,10 +475,7 @@ export async function readBibliographicMetadata(filePath: string): Promise<Bibli
 
   const stem = path.basename(resolved, extension);
   const directory = path.dirname(resolved);
-  const candidates = [
-    path.join(directory, "metadata.opf"),
-    path.join(directory, `${stem}.opf`),
-  ];
+  const candidates = [path.join(directory, "metadata.opf"), path.join(directory, `${stem}.opf`)];
   for (const candidate of new Set(candidates)) {
     if (path.resolve(candidate) === resolved) continue;
     const text = await readSmallText(candidate);

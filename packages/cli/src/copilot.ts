@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { LoadedConfig } from "@pifv/shared";
+import { ignoreExpectedError, type LoadedConfig } from "@pifv/shared";
 
 export interface CopilotOptions {
   config: LoadedConfig;
@@ -43,8 +43,9 @@ function resolvePiEntry(command: string): { command: string; prefix: string[] } 
     const main = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
     const cli = path.join(path.dirname(main), "cli.js");
     if (existsSync(cli)) return { command: process.execPath, prefix: [cli] };
-  } catch {
+  } catch (resolveError) {
     // fall through to PATH
+    ignoreExpectedError(resolveError);
   }
   return { command: "pi", prefix: [] };
 }
@@ -71,10 +72,7 @@ export function buildCopilotLaunch(options: CopilotOptions): CopilotLaunch {
   // Pass the skills root directory (not a frozen list of SKILL.md files) so
   // pi's `/reload` re-scans newly scaffolded skills under both --approve and --no-approve.
   const skillsDir = path.join(config.repoRoot, "extensions", "skills");
-  const skills = [
-    ...(existsSync(skillsDir) ? [skillsDir] : []),
-    ...(options.extraSkills ?? []),
-  ];
+  const skills = [...(existsSync(skillsDir) ? [skillsDir] : []), ...(options.extraSkills ?? [])];
   const pi = config.agent.router.pi;
   const args = [
     options.approve ? "--approve" : "--no-approve",
@@ -110,7 +108,9 @@ export function buildCopilotLaunch(options: CopilotOptions): CopilotLaunch {
     args: finalArgs,
     cwd: config.repoRoot,
     env,
-    display: [entry.command, ...finalArgs].map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(" "),
+    display: [entry.command, ...finalArgs]
+      .map((part) => (/\s/.test(part) ? JSON.stringify(part) : part))
+      .join(" "),
   };
 }
 

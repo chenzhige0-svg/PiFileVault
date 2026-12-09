@@ -227,7 +227,11 @@ function mode(values: readonly string[]): string | undefined {
   return [...counts.entries()].sort((left, right) => right[1] - left[1])[0]?.[0];
 }
 
-function isBroadCandidate(fileExt: string, namePattern: string | undefined, sourceIds: string[] | undefined): boolean {
+function isBroadCandidate(
+  fileExt: string,
+  namePattern: string | undefined,
+  sourceIds: string[] | undefined,
+): boolean {
   if (namePattern || sourceIds?.length) return false;
   if (!fileExt) return true;
   return AMBIGUOUS_EXTENSIONS.has(fileExt.toLowerCase());
@@ -351,7 +355,7 @@ export class RuleEvolutionService {
     this.ledger = ledger;
   }
 
-  async analyze(options: AnalyzePatternsOptions = {}): Promise<PatternAnalysis> {
+  analyze(options: AnalyzePatternsOptions = {}): Promise<PatternAnalysis> {
     const minSamples = Math.max(1, options.minSamples ?? this.config.agent.learning.promotionThreshold);
     const sampleLimit = Math.max(1, Math.min(options.sampleLimit ?? 2_000, 10_000));
     const preferenceLimit = Math.max(1, Math.min(options.preferenceLimit ?? 200, 200));
@@ -364,7 +368,7 @@ export class RuleEvolutionService {
     const tier2Samples = this.ledger.listTier2DecisionSamples(sampleLimit);
     const tier2 = this.analyzeTier2(tier2Samples, minSamples);
 
-    return {
+    return Promise.resolve({
       examined: {
         corrections: preferences.length,
         tier2Decisions: tier2Samples.length,
@@ -378,7 +382,7 @@ export class RuleEvolutionService {
           right.sampleCount - left.sampleCount ||
           left.ruleId.localeCompare(right.ruleId),
       ),
-    };
+    });
   }
 
   private analyzeCorrections(
@@ -396,9 +400,7 @@ export class RuleEvolutionService {
       if (!fileExt && !namePattern && !mime) continue;
 
       const sourceIds = undefined;
-      const reasons = [
-        `${samples.length} positive correction(s) point at ${preference.correctedDir}`,
-      ];
+      const reasons = [`${samples.length} positive correction(s) point at ${preference.correctedDir}`];
       if (namePattern) reasons.push(`shared filename token: ${namePattern}`);
       if (preference.proposedAt) reasons.push("a proposal was already generated for this preference");
 
@@ -474,15 +476,14 @@ export class RuleEvolutionService {
         clusterToken: string | undefined,
       ): void => {
         const names = clusterSamples.map((sample) => sample.fileName);
-        const mime = group.mimeSet.size === 1 ? [...group.mimeSet][0] ?? "" : "";
+        const mime = group.mimeSet.size === 1 ? ([...group.mimeSet][0] ?? "") : "";
         const category =
-          mode([...group.categorySet.entries()].flatMap(([name, count]) => Array<string>(count).fill(name))) ??
-          categoryFromTargetDir(group.targetDir);
+          mode(
+            [...group.categorySet.entries()].flatMap(([name, count]) => Array<string>(count).fill(name)),
+          ) ?? categoryFromTargetDir(group.targetDir);
         const broad = isBroadCandidate(group.fileExt, namePattern, sourceIds);
         const costStats = sampleCostStats(clusterSamples);
-        const reasons = [
-          `${clusterSamples.length} Tier-2 decision(s) landed in ${group.targetDir}`,
-        ];
+        const reasons = [`${clusterSamples.length} Tier-2 decision(s) landed in ${group.targetDir}`];
         if (group.fileExt) reasons.push(`extension ${group.fileExt}`);
         if (namePattern) reasons.push(`shared filename token: ${namePattern}`);
         if (sourceIds) reasons.push(`scoped to source(s) ${sourceIds.join(", ")}`);
@@ -542,7 +543,10 @@ export class RuleEvolutionService {
     const proposed = loadProposedRulesFile(this.config.configDir, {
       sourceIds: this.config.sources.sources.map((source) => source.id),
     });
-    const existing = new Set([...active.rules.map((rule) => rule.id), ...proposed.rules.map((rule) => rule.id)]);
+    const existing = new Set([
+      ...active.rules.map((rule) => rule.id),
+      ...proposed.rules.map((rule) => rule.id),
+    ]);
     const written: WrittenCandidate[] = [];
     const skipped: SkippedCandidate[] = [];
 
@@ -585,7 +589,7 @@ export class RuleEvolutionService {
     return { written, skipped };
   }
 
-  async replay(options: ReplayOptions = {}): Promise<RuleReplayReport> {
+  replay(options: ReplayOptions = {}): Promise<RuleReplayReport> {
     const sourceIds = this.config.sources.sources.map((source) => source.id);
     const active = loadRulesFile(this.config.paths.rules, { sourceIds });
     const proposed = loadProposedRulesFile(this.config.configDir, { sourceIds });
@@ -704,7 +708,7 @@ export class RuleEvolutionService {
     const proposedIds = new Set(proposed.rules.map((rule) => rule.id));
     if (proposed.rules.length === 0) warnings.push("rules.proposed.yaml has no proposals.");
 
-    return {
+    return Promise.resolve({
       samples: samples.length,
       active: { matched: activeMatched, expectedMismatches: activeMismatches, byRule: activeByRule },
       combined: { matched: combinedMatched, newHits, byRule: combinedByRule },
@@ -714,7 +718,7 @@ export class RuleEvolutionService {
         0,
       ),
       warnings,
-    };
+    });
   }
 
   async promote(options: PromoteRulesOptions = {}): Promise<PromoteRulesResult> {

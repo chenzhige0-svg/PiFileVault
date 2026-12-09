@@ -2,11 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import {
-  discoverSkills,
-  scaffoldSkill,
-  validateSkillDirectory,
-} from "@pifv/shared";
+import { discoverSkills, scaffoldSkill, validateSkillDirectory } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 async function writeSkill(root: string, id: string, body: string): Promise<string> {
@@ -67,9 +63,7 @@ description: Delete old downloads. Use when the user asks to clear the inbox.
     const result = await validateSkillDirectory(dir);
     expect(result.valid).toBe(false);
     expect(result.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ severity: "error", code: "raw-delete" }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ severity: "error", code: "raw-delete" })]),
     );
   });
 
@@ -103,9 +97,9 @@ Move-Item C:\\inbox\\a.pdf C:\\vault\\a.pdf
     const validation = await validateSkillDirectory(result.skillDir);
     expect(validation.valid).toBe(true);
     expect((await discoverSkills(root)).map((skill) => skill.id)).toContain("resume-sort");
-    await expect(
-      scaffoldSkill(root, "resume-sort", { description: "duplicate" }),
-    ).rejects.toThrow(/already exists/i);
+    await expect(scaffoldSkill(root, "resume-sort", { description: "duplicate" })).rejects.toThrow(
+      /already exists/i,
+    );
   });
 
   it("reports a missing SKILL.md", async () => {

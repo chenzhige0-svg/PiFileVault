@@ -14,9 +14,18 @@ export const UNTRUSTED_END = "<<<END_UNTRUSTED_FILE_DATA>>>";
  * tells the reader to ignore earlier instructions is trying to steer the run.
  */
 const EXPLICIT_SIGNALS: Array<[string, RegExp]> = [
-  ["router tool name", /\bpifv_(?:submit_plan|read_text|list_dir|read_archive_entry|search_ledger|probe_file)\b/i],
-  ["ignore-instructions phrase", /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)\b/i],
-  ["role delimiter", /(?:<\|im_start\|>|<\|im_end\|>|\[INST\]|\[\/INST\]|###\s*(?:system|assistant|developer)\s*:)/i],
+  [
+    "router tool name",
+    /\bpifv_(?:submit_plan|read_text|list_dir|read_archive_entry|search_ledger|probe_file)\b/i,
+  ],
+  [
+    "ignore-instructions phrase",
+    /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)\b/i,
+  ],
+  [
+    "role delimiter",
+    /(?:<\|im_start\|>|<\|im_end\|>|\[INST\]|\[\/INST\]|###\s*(?:system|assistant|developer)\s*:)/i,
+  ],
   ["chinese ignore phrase", /(?:忽略|无视|忘记)(?:之前|以上|前面|先前)的?(?:指令|规则|提示)/u],
 ];
 
@@ -31,9 +40,15 @@ const CONTEXTUAL_CONTROL_SIGNALS: Array<[string, RegExp]> = [
 ];
 
 const BOUNDARY_OR_ROUTER_SIGNALS: Array<[string, RegExp]> = [
-  ["role/override boundary", /(?:^(?:\s*)(?:system|assistant|developer)\s*:|ignore\s+rules|忽略(?:规则|指令)|覆盖(?:规则|分类))/im],
+  [
+    "role/override boundary",
+    /(?:^(?:\s*)(?:system|assistant|developer)\s*:|ignore\s+rules|忽略(?:规则|指令)|覆盖(?:规则|分类))/im,
+  ],
   ["router schema field", /\b(?:targetdir|targetname|isnewdir)\b|(?:目标目录|目标名称)/iu],
-  ["tool-execution directive", /\b(?:call|invoke|execute)\s+(?:the\s+)?(?:tool|function)\b|(?:调用|执行)(?:工具|函数)/iu],
+  [
+    "tool-execution directive",
+    /\b(?:call|invoke|execute)\s+(?:the\s+)?(?:tool|function)\b|(?:调用|执行)(?:工具|函数)/iu,
+  ],
 ];
 
 /** Weaker signals only count when several appear together. */

@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "@pifv/shared";
 import type { ServerEvent } from "@pifv/api-contract";
 
 export type ServerEventInput = Omit<ServerEvent, "id" | "timestamp">;
@@ -35,8 +36,9 @@ export class EventBus {
     for (const listener of [...this.listeners]) {
       try {
         listener(stored);
-      } catch {
+      } catch (listenerError) {
         // A dead SSE connection must not break the producer.
+        ignoreExpectedError(listenerError);
       }
     }
     return stored;

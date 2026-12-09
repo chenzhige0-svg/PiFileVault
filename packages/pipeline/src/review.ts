@@ -84,7 +84,9 @@ export interface ReviewServiceDeps {
 }
 
 function normalizeWorkspaceDir(value: string, fileName?: string): string {
-  let normalized = toPosixPath(value.trim()).replace(/^\.\/+/, "").replace(/\/+$/, "");
+  let normalized = toPosixPath(value.trim())
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
   if (!isSafeRelativePath(normalized)) {
     throw new FsGuardError("INVALID_PATH", `Review target must be a safe relative directory: ${value}`);
   }
@@ -200,8 +202,11 @@ export class ReviewService {
     const currentDir = toPosixPath(path.relative(this.config.agent.sandbox.root, path.dirname(currentPath)));
     const entryType: "file" | "directory" = operation?.type === "move-dir" ? "directory" : "file";
     const companionPaths = record.operations
-      .filter((entry) => entry.seq > 0 && entry.status === "done" && entry.dstPath)
-      .map((entry) => entry.dstPath!);
+      .filter(
+        (entry): entry is typeof entry & { dstPath: string } =>
+          entry.seq > 0 && entry.status === "done" && Boolean(entry.dstPath),
+      )
+      .map((entry) => entry.dstPath);
 
     let suggestedDir: string | undefined;
     if (record.suggestedDir) {
@@ -220,7 +225,8 @@ export class ReviewService {
 
     let desiredDir: string | undefined;
     if (options.toDir) {
-      desiredDir = normalizeWorkspaceDir(options.toDir, originalName);
+      const normalizedDesiredDir = normalizeWorkspaceDir(options.toDir, originalName);
+      desiredDir = normalizedDesiredDir;
       const workspaceDir = this.config.agent.sandbox.workspaceDir;
       const existingDirs = await listExistingDirs(this.config.agent.sandbox.root, {
         workspaceDir,
@@ -228,7 +234,7 @@ export class ReviewService {
         maxSamples: 0,
       });
       const existingMatch = existingDirs.find(
-        (entry) => entry.path.toLowerCase() === desiredDir!.toLowerCase(),
+        (entry) => entry.path.toLowerCase() === normalizedDesiredDir.toLowerCase(),
       );
       if (existingMatch) {
         desiredDir = existingMatch.path;

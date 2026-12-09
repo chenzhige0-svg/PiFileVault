@@ -44,7 +44,9 @@ export function renameTemplateIssues(template: string): string[] {
   }
   if (trimmed.length > 200) issues.push("renameTemplate exceeds 200 characters");
   if (/[<>:"/\\|?*\u0000-\u001f]/.test(trimmed)) {
-    issues.push("renameTemplate must not contain path separators, drive letters or Windows-invalid characters");
+    issues.push(
+      "renameTemplate must not contain path separators, drive letters or Windows-invalid characters",
+    );
   }
   if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) {
     issues.push("renameTemplate must not contain '..' path segments");
@@ -89,8 +91,8 @@ export function renderRenameTemplate(template: string, context: RenameTemplateCo
     category: context.category ?? "",
   };
 
-  const rendered = template.replace(TEMPLATE_TOKEN, (_match, token: string) => sanitizePart(values[token] ?? ""));
-  return rendered
-    .replace(/[. ]+$/g, "")
-    .trim();
+  const rendered = template.replace(TEMPLATE_TOKEN, (_match, token: string) =>
+    sanitizePart(values[token] ?? ""),
+  );
+  return rendered.replace(/[. ]+$/g, "").trim();
 }

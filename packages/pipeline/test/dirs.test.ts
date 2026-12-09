@@ -40,7 +40,13 @@ describe("workspace directory map", () => {
     const paths = dirs.map((directory) => directory.path).sort();
 
     expect(paths).toEqual(
-      ["Workspace", "Workspace/Documents", "Workspace/Documents/PDF", "Workspace/Documents/Text", "Workspace/Empty"].sort(),
+      [
+        "Workspace",
+        "Workspace/Documents",
+        "Workspace/Documents/PDF",
+        "Workspace/Documents/Text",
+        "Workspace/Empty",
+      ].sort(),
     );
     expect(paths).not.toContain("_Review");
     expect(paths).not.toContain("_Trash");

@@ -27,3 +27,26 @@ export async function mapConcurrent<T, R>(
   await Promise.all(workers);
   return results;
 }
+
+/** Explicit sink for expected cleanup/probe errors that must not abort execution. */
+export function ignoreExpectedError(_error?: unknown): void {}
+
+/** Runs `operation` and returns `fallback` when an expected failure occurs. */
+export function tryOrFallback<T>(operation: () => T, fallback: T): T {
+  try {
+    return operation();
+  } catch (error) {
+    ignoreExpectedError(error);
+    return fallback;
+  }
+}
+
+/** Async counterpart of `tryOrFallback` for expected probe/cleanup operations. */
+export async function tryOrFallbackAsync<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    ignoreExpectedError(error);
+    return fallback;
+  }
+}

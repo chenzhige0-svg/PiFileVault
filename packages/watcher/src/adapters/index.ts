@@ -51,9 +51,9 @@ export function createAdapter(policy: SourcePolicy): SourceAdapter {
 
   const hasDeclarativeFilters = Boolean(
     policy.includeExtensions?.length ||
-      policy.includeNamePatterns?.length ||
-      policy.ignoreDirNames?.length ||
-      policy.ignorePathPatterns?.length,
+    policy.includeNamePatterns?.length ||
+    policy.ignoreDirNames?.length ||
+    policy.ignorePathPatterns?.length,
   );
   if (policy.kind === "l2" && hasDeclarativeFilters) {
     return new DeclarativeThirdPartyAdapter(policy);

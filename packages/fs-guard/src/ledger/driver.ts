@@ -78,8 +78,8 @@ async function wrapNodeSqlite(file: string): Promise<SqliteConnection> {
         run: (...params) => {
           const result = statement.run(...params);
           return {
-            changes: toNumber(result.changes as number | bigint),
-            lastInsertRowid: toNumber((result.lastInsertRowid ?? 0) as number | bigint),
+            changes: toNumber(result.changes),
+            lastInsertRowid: toNumber(result.lastInsertRowid ?? 0),
           };
         },
         get: (...params) => statement.get(...params),
@@ -130,6 +130,8 @@ export async function openDatabase(options: OpenDatabaseOptions): Promise<Opened
   try {
     return { connection: await wrapNodeSqlite(options.file), driver: "node:sqlite" };
   } catch (error) {
-    throw new Error(`No usable SQLite driver (better-sqlite3 unavailable, node:sqlite failed): ${String(error)}`);
+    throw new Error(
+      `No usable SQLite driver (better-sqlite3 unavailable, node:sqlite failed): ${String(error)}`,
+    );
   }
 }

@@ -20,7 +20,9 @@ function validateRawPath(value: string, label: string): void {
     throw new FsGuardError("INVALID_PATH", `${label} is empty or contains a NUL byte`);
   }
   if (hasTraversal(value)) {
-    throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `${label} contains a parent-directory traversal`, { value });
+    throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `${label} contains a parent-directory traversal`, {
+      value,
+    });
   }
 }
 
@@ -29,11 +31,10 @@ export function assertInsideRoots(value: string, roots: string[], label = "path"
   const resolved = path.resolve(value);
   const candidates = roots.filter((root) => isInsideRoot(root, resolved));
   if (candidates.length === 0) {
-    throw new FsGuardError(
-      "PATH_OUTSIDE_SANDBOX",
-      `${label} is outside every allowed root: ${resolved}`,
-      { value: resolved, roots },
-    );
+    throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `${label} is outside every allowed root: ${resolved}`, {
+      value: resolved,
+      roots,
+    });
   }
   return resolved;
 }
@@ -171,7 +172,10 @@ export function assertSafeSandboxRoot(root: string): void {
 
   const home = os.homedir();
   if (normalized(resolved) === normalized(home) || isInsideRoot(resolved, home)) {
-    throw new FsGuardError("UNSAFE_SANDBOX_ROOT", `Refusing to use the user profile (or its parent) as the sandbox: ${resolved}`);
+    throw new FsGuardError(
+      "UNSAFE_SANDBOX_ROOT",
+      `Refusing to use the user profile (or its parent) as the sandbox: ${resolved}`,
+    );
   }
 
   const sensitive = [
@@ -182,7 +186,10 @@ export function assertSafeSandboxRoot(root: string): void {
   ];
   for (const folder of sensitive) {
     if (isInsideRoot(folder, resolved)) {
-      throw new FsGuardError("UNSAFE_SANDBOX_ROOT", `Refusing to use a personal folder as the sandbox: ${resolved}`);
+      throw new FsGuardError(
+        "UNSAFE_SANDBOX_ROOT",
+        `Refusing to use a personal folder as the sandbox: ${resolved}`,
+      );
     }
   }
 
@@ -195,7 +202,10 @@ export function assertSafeSandboxRoot(root: string): void {
     ];
     for (const folder of protectedRoots) {
       if (isInsideRoot(folder, resolved)) {
-        throw new FsGuardError("UNSAFE_SANDBOX_ROOT", `Refusing to use a system folder as the sandbox: ${resolved}`);
+        throw new FsGuardError(
+          "UNSAFE_SANDBOX_ROOT",
+          `Refusing to use a system folder as the sandbox: ${resolved}`,
+        );
       }
     }
   }

@@ -70,9 +70,7 @@ function hasHan(value: string): boolean {
 /** Lowercase word tokens from the filename stem, split on digits and separators. */
 export function tokenizeFileName(fileName: string): string[] {
   const stem = fileName.replace(/\.[^./\\]+$/, "");
-  const spaced = stem
-    .replace(/(\p{L})(\p{N})/gu, "$1 $2")
-    .replace(/(\p{N})(\p{L})/gu, "$1 $2");
+  const spaced = stem.replace(/(\p{L})(\p{N})/gu, "$1 $2").replace(/(\p{N})(\p{L})/gu, "$1 $2");
   return spaced
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
@@ -174,11 +172,7 @@ export function mimeTypeOf(mime: string): string {
 }
 
 /** Stable key for aggregation: same extension + MIME + corrected directory. */
-export function feedbackSignature(input: {
-  fileExt: string;
-  mime: string;
-  correctedDir: string;
-}): string {
+export function feedbackSignature(input: { fileExt: string; mime: string; correctedDir: string }): string {
   return [
     normalizeExtension(input.fileExt),
     input.mime.trim().toLowerCase(),
@@ -210,15 +204,21 @@ export function tier2RuleId(input: { key: string; targetDir: string }): string {
 
 /** `Workspace/Documents/PDF` -> `Documents/PDF`, for transaction metadata. */
 export function categoryFromTargetDir(targetDir: string): string {
-  const normalized = toPosixPath(targetDir).replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const normalized = toPosixPath(targetDir)
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
   if (normalized === "Workspace") return "Workspace";
   return normalized.startsWith("Workspace/") ? normalized.slice("Workspace/".length) : normalized;
 }
 
 /** True for routing directories that are safe to learn or target under `<workspaceDir>/...`. */
 export function isWorkspaceTargetDir(targetDir: string, workspaceDir = "Workspace"): boolean {
-  const normalized = toPosixPath(targetDir).replace(/^\.\/+/, "").replace(/\/+$/, "");
-  const workspace = toPosixPath(workspaceDir).replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const normalized = toPosixPath(targetDir)
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
+  const workspace = toPosixPath(workspaceDir)
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
   const normLower = normalized.toLowerCase();
   const wsLower = workspace.toLowerCase();
   return normLower === wsLower || normLower.startsWith(`${wsLower}/`);

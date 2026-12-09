@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
+
+import { writeTextFile } from "./atomic-write.js";
 
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_SKILL_NAME_LENGTH = 64;
@@ -81,15 +83,13 @@ const DESTRUCTIVE_PATTERNS: Array<{ code: string; regex: RegExp; message: string
     code: "raw-delete",
     regex:
       /\b(?:rm\s+(?:-[^\s]+\s+)*[^\s]|del(?:\s+\/[a-z])?\s+[^\s]|erase\s+[^\s]|rd\s+\/s|rmdir\s+\/s|Remove-Item\b|Clear-Content\b|shutil\.rmtree\b|os\.remove\b|os\.unlink\b|fs\.(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\b|rimraf\b|format\s+[a-z]:)/i,
-    message:
-      "raw deletion bypasses fs-guard; use undo_tx / pifv undo and let fs-guard move copies to _Trash",
+    message: "raw deletion bypasses fs-guard; use undo_tx / pifv undo and let fs-guard move copies to _Trash",
   },
   {
     code: "raw-file-mutation",
     regex:
       /(?:^|[;&|]\s*)(?:mv|cp|move|copy|xcopy|robocopy)\s+|\b(?:Move-Item|Copy-Item|Rename-Item)\b|\bfs\.(?:rename|renameSync|copyFile|copyFileSync)\b|\bshutil\.(?:move|copy|copy2|copyfile)\b/im,
-    message:
-      "direct move/copy bypasses fs-guard; use plan_batch/apply_plan or the pifv CLI",
+    message: "direct move/copy bypasses fs-guard; use plan_batch/apply_plan or the pifv CLI",
   },
 ];
 
@@ -368,7 +368,7 @@ export async function validateSkillDirectory(skillDir: string): Promise<SkillVal
       issues.push({
         severity: "warning",
         code: "description-no-trigger",
-        message: "description does not name a trigger; add \"Use when ...\"",
+        message: 'description does not name a trigger; add "Use when ..."',
         file: skillFile,
       });
     }
@@ -438,17 +438,16 @@ export async function scaffoldSkill(
   const title = options.title?.replace(/\s+/g, " ").trim() || titleFromId(normalizedId);
   const created: string[] = [];
   await mkdir(skillDir, { recursive: true });
-  await writeFile(
+  await writeTextFile(
     skillFile,
     `---\nname: ${normalizedId}\ndescription: ${JSON.stringify(description)}\n---\n\n# ${title}\n\n## When to use\n\nDescribe the trigger and the files this skill handles.\n\n## Workflow\n\n1. Preview with \`pifv process <file> --dry-run\` or the \`plan_batch\` tool.\n2. Apply through \`apply_plan\` or the pifv CLI; let fs-guard write the ledger.\n3. If the same pattern repeats, propose a Tier-1 rule instead of editing rules.yaml.\n\n## Safety\n\n- All file mutations go through fs-guard tools or the pifv CLI.\n- Never hard-delete user data; use \`undo_tx\` / \`pifv undo\`.\n- Repeated patterns become \`propose_rule\` proposals, never direct edits to config/rules.yaml.\n- Never hard-code API keys, tokens or passwords; read them from the environment.\n`,
-    "utf8",
   );
   created.push(skillFile);
   for (const directory of ["references", "scripts"]) {
     const target = path.join(skillDir, directory);
     await mkdir(target, { recursive: true });
     const keep = path.join(target, ".gitkeep");
-    await writeFile(keep, "", "utf8");
+    await writeTextFile(keep, "");
     created.push(keep);
   }
   return { skillDir, skillFile, created };

@@ -40,14 +40,18 @@ export class RuleMatcher {
     this.rules = rules
       .filter((rule) => rule.enabled)
       .map((rule, index) => ({ rule, index }))
-      .sort((left, right) => (right.rule.priority ?? 0) - (left.rule.priority ?? 0) || left.index - right.index)
+      .sort(
+        (left, right) => (right.rule.priority ?? 0) - (left.rule.priority ?? 0) || left.index - right.index,
+      )
       .map(({ rule }) => ({
         rule,
         // Filename matching is case-insensitive, matching Windows semantics.
         ...(rule.match.namePattern ? { pattern: new RegExp(rule.match.namePattern, "i") } : {}),
         excludePatterns: (rule.match.excludeNamePatterns ?? []).map((pattern) => new RegExp(pattern, "i")),
         ...(rule.match.contentPattern ? { contentPattern: new RegExp(rule.match.contentPattern, "i") } : {}),
-        excludeContentPatterns: (rule.match.excludeContentPatterns ?? []).map((pattern) => new RegExp(pattern, "i")),
+        excludeContentPatterns: (rule.match.excludeContentPatterns ?? []).map(
+          (pattern) => new RegExp(pattern, "i"),
+        ),
         ...(rule.match.archiveEntries?.length ? { archiveEntries: rule.match.archiveEntries } : {}),
         isContentRule: isContentRuleConfig(rule),
       }));
@@ -59,11 +63,7 @@ export class RuleMatcher {
     return this.tier1_5Rules.length > 0;
   }
 
-  match(
-    profile: FileProfile,
-    fallbackStrategy: SourceStrategy,
-    sourceId?: string,
-  ): ActionPlan | undefined {
+  match(profile: FileProfile, fallbackStrategy: SourceStrategy, sourceId?: string): ActionPlan | undefined {
     return this.matchList(this.rules, profile, fallbackStrategy, sourceId);
   }
 
@@ -127,11 +127,7 @@ export class RuleMatcher {
     return undefined;
   }
 
-  private matches(
-    profile: FileProfile,
-    compiled: CompiledRule,
-    sourceId: string | undefined,
-  ): boolean {
+  private matches(profile: FileProfile, compiled: CompiledRule, sourceId: string | undefined): boolean {
     const { rule, pattern, contentPattern, archiveEntries } = compiled;
     const match = rule.match;
     if (match.extensions?.length) {
@@ -166,8 +162,7 @@ export class RuleMatcher {
     }
 
     if (contentPattern) {
-      const ocrText =
-        typeof profile.metadata.ocrText === "string" ? profile.metadata.ocrText : "";
+      const ocrText = typeof profile.metadata.ocrText === "string" ? profile.metadata.ocrText : "";
       const text = `${profile.textPreview}\n${ocrText}`.trim();
       if (!text || !contentPattern.test(text)) return false;
     }
@@ -179,8 +174,7 @@ export class RuleMatcher {
     const template = rule.action.renameTemplate;
     if (!template) return undefined;
     try {
-      const mtimeMs =
-        typeof profile.metadata.mtimeMs === "number" ? profile.metadata.mtimeMs : undefined;
+      const mtimeMs = typeof profile.metadata.mtimeMs === "number" ? profile.metadata.mtimeMs : undefined;
       const rendered = renderRenameTemplate(template, {
         name: profile.name,
         ext: profile.ext,

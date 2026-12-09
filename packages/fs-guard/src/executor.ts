@@ -11,7 +11,7 @@ import type {
   SourceStrategy,
   TransactionRecord,
 } from "@pifv/shared";
-import { isInsideRoot, isSafeRelativePath, toPosixPath } from "@pifv/shared";
+import { ignoreExpectedError, isInsideRoot, isSafeRelativePath, toPosixPath } from "@pifv/shared";
 
 import { FsGuardError } from "./errors.js";
 import {
@@ -173,8 +173,14 @@ export class FileExecutor {
     }
     this.ledger = options.ledger;
     this.allowedRoots = options.allowedRoots.map((root) => path.resolve(root));
-    this.allowedSourceRoots = (options.allowedSourceRoots ?? options.allowedRoots).map((root) => path.resolve(root));
-    this.sandboxRoot = path.resolve(options.sandboxRoot ?? this.allowedRoots[0]!);
+    this.allowedSourceRoots = (options.allowedSourceRoots ?? options.allowedRoots).map((root) =>
+      path.resolve(root),
+    );
+    const firstAllowedRoot = this.allowedRoots[0];
+    if (!firstAllowedRoot) {
+      throw new FsGuardError("INVALID_PATH", "FileExecutor needs at least one allowed root");
+    }
+    this.sandboxRoot = path.resolve(options.sandboxRoot ?? firstAllowedRoot);
     this.trashDirName = options.trashDirName ?? "_Trash";
   }
 
@@ -202,7 +208,9 @@ export class FileExecutor {
 
   /** Updates allowed source roots after hot-reloading sources.yaml. */
   setAllowedSourceRoots(roots: string[]): void {
-    this.allowedSourceRoots = (roots.length > 0 ? roots : this.allowedRoots).map((root) => path.resolve(root));
+    this.allowedSourceRoots = (roots.length > 0 ? roots : this.allowedRoots).map((root) =>
+      path.resolve(root),
+    );
   }
 
   async execute(request: ExecuteFileRequest): Promise<ExecuteResult> {
@@ -253,7 +261,10 @@ export class FileExecutor {
       throw new FsGuardError("INVALID_PATH", "Source and target are the same path");
     }
     if (request.targetPath.endsWith("/") || request.targetPath.endsWith("\\")) {
-      throw new FsGuardError("INVALID_PATH", "Target must be a full path, not a trailing directory separator");
+      throw new FsGuardError(
+        "INVALID_PATH",
+        "Target must be a full path, not a trailing directory separator",
+      );
     }
     try {
       const targetInfo = await stat(targetResolved);
@@ -341,8 +352,7 @@ export class FileExecutor {
         throw new FsGuardError("INVALID_PATH", `Unsupported companion entry: ${companionResolved}`);
       }
       const compKind: "file" | "directory" = compInfo.isDirectory() ? "directory" : "file";
-      const compStrategy =
-        compKind === "directory" && strategy === "hardlink" ? "copy" : strategy;
+      const compStrategy = compKind === "directory" && strategy === "hardlink" ? "copy" : strategy;
       const compHash =
         compKind === "directory"
           ? (await computeDirectoryManifestDigest(companionResolved)).digest
@@ -434,31 +444,39 @@ export class FileExecutor {
       if (op.type === "index" || !desiredPath) {
         return { dstPath: null, hashAfter: op.hashBefore ?? hashBefore };
       }
+      const srcPath = op.srcPath;
+      if (!srcPath) {
+        throw new FsGuardError("OP_FAILED", `Missing source path for operation ${op.seq}`);
+      }
       if (kind === "directory") {
         const res =
           op.type === "copy-dir"
-            ? await copyDirectoryVerified(op.srcPath!, desiredPath, op.hashBefore)
-            : await moveDirectoryVerified(op.srcPath!, desiredPath, op.hashBefore);
+            ? await copyDirectoryVerified(srcPath, desiredPath, op.hashBefore)
+            : await moveDirectoryVerified(srcPath, desiredPath, op.hashBefore);
         if (op.type === "move-dir") {
-          rollbackMoves.push({ kind: "directory", src: op.srcPath!, dst: res.dstPath, hash: res.hash });
-          this.recordMutation(op.srcPath);
+          rollbackMoves.push({ kind: "directory", src: srcPath, dst: res.dstPath, hash: res.hash });
+          this.recordMutation(srcPath);
         }
         this.recordMutation(res.dstPath);
         return { dstPath: res.dstPath, hashAfter: res.hash };
       }
+      const opHashBefore = op.hashBefore;
+      if (!opHashBefore) {
+        throw new FsGuardError("OP_FAILED", `Missing source hash for operation ${op.seq}`);
+      }
       if (op.type === "move") {
-        const moved = await moveFileVerified(op.srcPath!, desiredPath, op.hashBefore!);
-        rollbackMoves.push({ kind: "file", src: op.srcPath!, dst: moved.dstPath, hash: moved.hash });
-        this.recordMutation(op.srcPath);
+        const moved = await moveFileVerified(srcPath, desiredPath, opHashBefore);
+        rollbackMoves.push({ kind: "file", src: srcPath, dst: moved.dstPath, hash: moved.hash });
+        this.recordMutation(srcPath);
         this.recordMutation(moved.dstPath);
         return { dstPath: moved.dstPath, hashAfter: moved.hash };
       }
       if (op.type === "copy") {
-        const copied = await copyFileVerified(op.srcPath!, desiredPath, op.hashBefore!);
+        const copied = await copyFileVerified(srcPath, desiredPath, opHashBefore);
         this.recordMutation(copied.dstPath);
         return { dstPath: copied.dstPath, hashAfter: copied.hash };
       }
-      const linked = await hardlinkFileVerified(op.srcPath!, desiredPath, op.hashBefore!, {
+      const linked = await hardlinkFileVerified(srcPath, desiredPath, opHashBefore, {
         ...(request.hardlinkFallback ? { fallback: request.hardlinkFallback } : {}),
       });
       if (linked.fallback === "copy") hardlinkFallbackUsed = true;
@@ -468,7 +486,11 @@ export class FileExecutor {
 
     let failedSeq = 0;
     try {
-      const primaryResult = await runSingleOp(operations[0]!, entryType, destination);
+      const primaryOp = operations[0];
+      if (!primaryOp) {
+        throw new FsGuardError("OP_FAILED", "Missing primary operation record");
+      }
+      const primaryResult = await runSingleOp(primaryOp, entryType, destination);
       this.ledger.updateOperation(txId, 0, {
         status: "done",
         ...(primaryResult.dstPath ? { dstPath: primaryResult.dstPath } : {}),
@@ -476,7 +498,7 @@ export class FileExecutor {
         error: null,
       });
       appliedOps.push({
-        ...operations[0]!,
+        ...primaryOp,
         status: "done",
         ...(primaryResult.dstPath ? { dstPath: primaryResult.dstPath } : {}),
         hashAfter: primaryResult.hashAfter,
@@ -485,7 +507,10 @@ export class FileExecutor {
       const finalParent = primaryResult.dstPath ? path.dirname(primaryResult.dstPath) : targetParent;
       for (const comp of companions) {
         failedSeq = comp.seq;
-        const op = operations[comp.seq]!;
+        const op = operations[comp.seq];
+        if (!op) {
+          throw new FsGuardError("OP_FAILED", `Missing companion operation record ${comp.seq}`);
+        }
         const compDesired = isIndexOnly
           ? null
           : comp.entryType === "directory"
@@ -550,8 +575,9 @@ export class FileExecutor {
           } else {
             await moveFileVerified(moved.dst, moved.src, moved.hash, { allowCollisionSuffix: false });
           }
-        } catch {
+        } catch (rollbackError) {
           // Best-effort rollback on partial failure; error below records full failure state.
+          ignoreExpectedError(rollbackError);
         }
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -755,7 +781,10 @@ export class FileExecutor {
       throw new FsGuardError("TX_ALREADY_UNDONE", `Transaction ${txId} was already undone`);
     }
     if (record.status !== "applied") {
-      throw new FsGuardError("TX_NOT_UNDOABLE", `Transaction ${txId} is ${record.status} and cannot be undone`);
+      throw new FsGuardError(
+        "TX_NOT_UNDOABLE",
+        `Transaction ${txId} is ${record.status} and cannot be undone`,
+      );
     }
 
     const restored: string[] = [];
@@ -770,7 +799,10 @@ export class FileExecutor {
         const original = operation.srcPath;
         const current = operation.dstPath;
         if (!original || !current) {
-          throw new FsGuardError("OP_FAILED", `${operation.type} operation ${operation.seq} is missing paths`);
+          throw new FsGuardError(
+            "OP_FAILED",
+            `${operation.type} operation ${operation.seq} is missing paths`,
+          );
         }
         if (!(await pathExists(current))) {
           throw new FsGuardError("OP_FAILED", `Cannot undo: file is missing at ${current}`);
@@ -786,7 +818,10 @@ export class FileExecutor {
         }
         const sourceRoot = findContainingRoot(original, this.allowedSourceRoots);
         if (!sourceRoot) {
-          throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `Cannot undo outside the source allow-list: ${original}`);
+          throw new FsGuardError(
+            "PATH_OUTSIDE_SANDBOX",
+            `Cannot undo outside the source allow-list: ${original}`,
+          );
         }
         await assertNoSymlinkEscape(original, sourceRoot);
         await mkdir(path.dirname(original), { recursive: true });
@@ -808,7 +843,10 @@ export class FileExecutor {
         const original = operation.srcPath;
         const current = operation.dstPath;
         if (!original || !current) {
-          throw new FsGuardError("OP_FAILED", `${operation.type} operation ${operation.seq} is missing paths`);
+          throw new FsGuardError(
+            "OP_FAILED",
+            `${operation.type} operation ${operation.seq} is missing paths`,
+          );
         }
         if (!(await pathExists(current))) {
           throw new FsGuardError("OP_FAILED", `Cannot undo: directory is missing at ${current}`);
@@ -824,12 +862,17 @@ export class FileExecutor {
         }
         const sourceRoot = findContainingRoot(original, this.allowedSourceRoots);
         if (!sourceRoot) {
-          throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `Cannot undo outside the source allow-list: ${original}`);
+          throw new FsGuardError(
+            "PATH_OUTSIDE_SANDBOX",
+            `Cannot undo outside the source allow-list: ${original}`,
+          );
         }
         await assertNoSymlinkEscape(original, sourceRoot);
         await mkdir(path.dirname(original), { recursive: true });
         const expectedHash =
-          operation.hashAfter ?? operation.hashBefore ?? (await computeDirectoryManifestDigest(current)).digest;
+          operation.hashAfter ??
+          operation.hashBefore ??
+          (await computeDirectoryManifestDigest(current)).digest;
         await moveDirectoryVerified(current, original, expectedHash, {
           allowCollisionSuffix: false,
         });
@@ -1044,8 +1087,13 @@ export class FileExecutor {
       },
     ];
 
-    const companionEntries: Array<{ seq: number; kind: "file" | "directory"; src: string; dst: string; hash: string }> =
-      [];
+    const companionEntries: Array<{
+      seq: number;
+      kind: "file" | "directory";
+      src: string;
+      dst: string;
+      hash: string;
+    }> = [];
     for (const rawCompanion of request.companionPaths ?? []) {
       const compResolved = assertInsideRoots(rawCompanion, this.allowedSourceRoots, "companion source");
       const compInfo = await lstat(compResolved);
@@ -1103,8 +1151,12 @@ export class FileExecutor {
         hashAfter: hashBefore,
         error: null,
       });
+      const primaryOp = operations[0];
+      if (!primaryOp) {
+        throw new FsGuardError("OP_FAILED", "Missing primary trash operation record");
+      }
       appliedOps.push({
-        ...operations[0]!,
+        ...primaryOp,
         status: "done",
         dstPath: primaryTrash,
         hashAfter: hashBefore,
@@ -1121,8 +1173,12 @@ export class FileExecutor {
           hashAfter: comp.hash,
           error: null,
         });
+        const compOp = operations[comp.seq];
+        if (!compOp) {
+          throw new FsGuardError("OP_FAILED", `Missing companion trash operation record ${comp.seq}`);
+        }
         appliedOps.push({
-          ...operations[comp.seq]!,
+          ...compOp,
           status: "done",
           dstPath: compTrash,
           hashAfter: comp.hash,

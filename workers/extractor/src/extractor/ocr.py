@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import contextlib
 import io
 import json
 import os
@@ -9,7 +10,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from typing import Any
+
+from extractor.optional_deps import PilImage, load_pytesseract, load_rapidocr
 
 # Persistent PowerShell WinRT worker script (base64 PNG -> Windows.Media.Ocr).
 _WIN_OCR_PS_SCRIPT = r"""
@@ -114,7 +116,15 @@ class _WinOcrWorker:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             proc = subprocess.Popen(
-                [ps_cmd, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                [
+                    ps_cmd,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                    encoded,
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -134,9 +144,10 @@ class _WinOcrWorker:
 
         ready_line = proc.stdout.readline()
         if not ready_line:
-            with_err = proc.stderr.read() if proc.stderr else ""
+            if proc.stderr:
+                proc.stderr.read()
             proc.kill()
-            self._unavailable = bool(with_err or True)
+            self._unavailable = True
             return None
         try:
             ready = json.loads(ready_line)
@@ -152,7 +163,7 @@ class _WinOcrWorker:
         self._proc = proc
         return proc
 
-    def recognize(self, image: Any) -> str:
+    def recognize(self, image: PilImage) -> str:
         buf = io.BytesIO()
         rgb = image.convert("RGB") if getattr(image, "mode", None) not in ("RGB", "L") else image
         # Upscale small low-res screenshots slightly so Windows OCR tracks characters reliably.
@@ -197,17 +208,15 @@ class _WinOcrWorker:
                 proc.terminate()
                 proc.wait(timeout=1.0)
             except Exception:
-                try:
+                with contextlib.suppress(Exception):
                     proc.kill()
-                except Exception:
-                    pass
 
 
 _win_ocr_worker = _WinOcrWorker()
 atexit.register(_win_ocr_worker.close)
 
 
-def _is_trivial_image(image: Any) -> bool:
+def _is_trivial_image(image: PilImage) -> bool:
     """Skip uniform/solid-color tiny images (e.g. blank test stubs) without invoking OCR."""
     try:
         if getattr(image, "width", 0) < 16 or getattr(image, "height", 0) < 16:
@@ -223,7 +232,7 @@ def _is_trivial_image(image: Any) -> bool:
     return False
 
 
-def try_ocr(image: Any, max_chars: int, warnings: list[str]) -> str:
+def try_ocr(image: PilImage, max_chars: int, warnings: list[str]) -> str:
     """Runs local OCR via Tesseract -> rapidocr -> persistent Windows.Media.Ocr worker."""
     if os.environ.get("PIFV_DISABLE_OCR") == "1":
         return ""
@@ -233,8 +242,7 @@ def try_ocr(image: Any, max_chars: int, warnings: list[str]) -> str:
     # 1. Fast path: pytesseract + tesseract binary
     if shutil.which(os.environ.get("TESSERACT_CMD", "tesseract")):
         try:
-            import pytesseract  # type: ignore[import-not-found]
-
+            pytesseract = load_pytesseract()
             language = os.environ.get("PIFV_OCR_LANG", "eng")
             text = pytesseract.image_to_string(image, lang=language, timeout=10).strip()
             if text:
@@ -244,9 +252,8 @@ def try_ocr(image: Any, max_chars: int, warnings: list[str]) -> str:
 
     # 2. Optional local ONNX OCR if installed
     try:
-        from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
-
-        engine = RapidOCR()
+        rapid_ocr = load_rapidocr()
+        engine = rapid_ocr()
         result, _ = engine(image)
         if result:
             text = "\n".join(str(item[1]) for item in result if len(item) >= 2 and item[1]).strip()

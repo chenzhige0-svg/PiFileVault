@@ -1,3 +1,4 @@
+import type * as PiCodingAgent from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -15,10 +16,10 @@ import {
   type PiSessionStats,
 } from "./types.js";
 import { ROUTER_TOOL_NAMES } from "./router-tool-names.js";
-import { createRouterTools } from "./router-tools.extension.js";
+import { createRouterTools } from "./router-tools.js";
 import { withRouterContext, type RouterToolContext } from "./router-roots.js";
 
-type PiModule = typeof import("@earendil-works/pi-coding-agent");
+type PiModule = typeof PiCodingAgent;
 type ModelRuntimeInstance = Awaited<ReturnType<PiModule["ModelRuntime"]["create"]>>;
 type ModelInstance = NonNullable<ReturnType<ModelRuntimeInstance["getModel"]>>;
 
@@ -144,7 +145,7 @@ interface SubmissionBox {
 }
 
 /**
- * The same confined surface as router-tools.extension.ts, scoped per
+ * The same confined surface as router-tools.ts, scoped per
  * classification so read roots, ledger search and the sidecar pool stay isolated.
  */
 function createSdkRouterTools(context: RouterToolContext, submission: SubmissionBox): ToolDefinition[] {
@@ -153,7 +154,7 @@ function createSdkRouterTools(context: RouterToolContext, submission: Submission
     onSubmitPlan: (plan) => {
       submission.plan = plan;
     },
-  }) as unknown as ToolDefinition[];
+  });
 }
 
 class SdkSessionHandle implements PiSessionHandle {
@@ -170,7 +171,7 @@ class SdkSessionHandle implements PiSessionHandle {
 
   subscribe(listener: (event: PiSessionEvent) => void): () => void {
     return this.session.subscribe((event: AgentSessionEvent) => {
-      listener(event as PiSessionEvent);
+      listener(event);
     });
   }
 
@@ -259,8 +260,9 @@ export function createPiSdkSessionFactory(config: PiRouterConfig, cwd: string): 
     return new SdkSessionHandle(session, submission);
   };
 
-  factory.close = async (): Promise<void> => {
+  factory.close = (): Promise<void> => {
     closed = true;
+    return Promise.resolve();
   };
 
   return factory;

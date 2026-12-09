@@ -73,7 +73,10 @@ describe("shared L1/L2/L3 context assembler", () => {
       reason: "invoices belong in Finance",
     });
 
-    const assembler = new ContextAssembler(env.config, env.ledger, (profile) => env!.learning.recall(profile));
+    const activeEnv = env;
+    const assembler = new ContextAssembler(activeEnv.config, activeEnv.ledger, (profile) =>
+      activeEnv.learning.recall(profile),
+    );
     const snapshot = await assembler.snapshot();
     const prompt = assembler.renderSystemPrompt(snapshot);
 
@@ -114,7 +117,10 @@ describe("shared L1/L2/L3 context assembler", () => {
     });
 
     const sourcePath = path.join(env.sourceRoot, "invoice-2026.pdf");
-    const assembler = new ContextAssembler(env.config, env.ledger, (profile) => env!.learning.recall(profile));
+    const activeEnv = env;
+    const assembler = new ContextAssembler(activeEnv.config, activeEnv.ledger, (profile) =>
+      activeEnv.learning.recall(profile),
+    );
     const { input, directoryMap } = await assembler.buildRouterInput({
       profile: {
         path: sourcePath,

@@ -4,19 +4,14 @@ import path from "node:path";
 
 import {
   categoryFromTargetDir,
+  ignoreExpectedError,
   isInsideRoot,
   joinUnderRoot,
   sandboxPaths,
   toPosixPath,
   type LoadedConfig,
 } from "@pifv/shared";
-import {
-  pathExists,
-  sha256File,
-  type FileExecutor,
-  type FileIndexRow,
-  type Ledger,
-} from "@pifv/fs-guard";
+import { pathExists, sha256File, type FileExecutor, type FileIndexRow, type Ledger } from "@pifv/fs-guard";
 
 import type { LearningService, PromotedRule } from "./learning.js";
 import { mimeFromFileName } from "./mime.js";
@@ -44,12 +39,13 @@ async function collectFilesUnder(rootDir: string, maxFiles = 50_000): Promise<st
   if (!(await pathExists(rootDir))) return results;
   const queue = [path.resolve(rootDir)];
 
-  while (queue.length > 0 && results.length < maxFiles) {
-    const current = queue.shift()!;
+  let current: string | undefined;
+  while (results.length < maxFiles && (current = queue.shift()) !== undefined) {
     let entries;
     try {
       entries = await readdir(current, { withFileTypes: true });
-    } catch {
+    } catch (readError) {
+      ignoreExpectedError(readError);
       continue;
     }
     for (const entry of entries) {
@@ -106,10 +102,11 @@ export class VaultReconciler {
     promote?: boolean;
   }): Promise<ReconcileReport> {
     const dryRun = options.dryRun ?? false;
+    const executor = this.executor;
     if (
       options.sourcePaths?.length &&
-      this.executor &&
-      options.sourcePaths.every((candidate) => this.executor!.wasRecentlyMutated(candidate))
+      executor &&
+      options.sourcePaths.every((candidate) => executor.wasRecentlyMutated(candidate))
     ) {
       return { dryRun, changes: [], promoted: [] };
     }
@@ -139,7 +136,9 @@ export class VaultReconciler {
     }> = [];
 
     for (const tx of pendingReviews) {
-      const op = tx.operations.find((entry) => entry.seq === 0 && entry.dstPath) ?? tx.operations.find((entry) => entry.dstPath);
+      const op =
+        tx.operations.find((entry) => entry.seq === 0 && entry.dstPath) ??
+        tx.operations.find((entry) => entry.dstPath);
       const currentPath = op?.dstPath;
       if (!currentPath || !isInsideRoot(reviewRoot, currentPath)) continue;
       if (op.type === "move-dir") continue;
@@ -178,8 +177,9 @@ export class VaultReconciler {
         if (!info.isFile()) continue;
         const sha256 = await sha256File(filePath);
         untrackedWorkspaceFiles.push({ path: filePath, size: info.size, sha256 });
-      } catch {
+      } catch (statError) {
         // ignore transient/unreadable files during manual drag
+        ignoreExpectedError(statError);
       }
     }
 
@@ -302,8 +302,9 @@ export class VaultReconciler {
           if (!info.isFile()) continue;
           const h = await sha256File(trashPath);
           byHash.set(h, trashPath);
-        } catch {
+        } catch (hashError) {
           // ignore
+          ignoreExpectedError(hashError);
         }
       }
       for (const entry of remainingMissingReviews) {
@@ -363,9 +364,7 @@ export interface SandboxMonitorHandle {
  * manual Explorer moves/deletions reconcile into the SQLite ledger and
  * trigger preference/rule learning automatically.
  */
-export async function startSandboxMonitor(
-  options: SandboxMonitorOptions,
-): Promise<SandboxMonitorHandle> {
+export async function startSandboxMonitor(options: SandboxMonitorOptions): Promise<SandboxMonitorHandle> {
   const paths = sandboxPaths(options.config.agent);
   const watchRoots = [paths.workspace, paths.review, paths.trash];
   const debounceMs = Math.max(100, options.debounceMs ?? 600);
@@ -479,8 +478,9 @@ export async function startSandboxMonitor(
       for (const watcher of watchers) {
         try {
           watcher.close();
-        } catch {
+        } catch (closeError) {
           // ignore watcher shutdown failures
+          ignoreExpectedError(closeError);
         }
       }
       watchers.length = 0;

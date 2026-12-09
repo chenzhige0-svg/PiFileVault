@@ -1,10 +1,6 @@
 import path from "node:path";
 
-import {
-  PythonSidecarPool,
-  type LoadedConfig,
-  type RouterMode,
-} from "@pifv/shared";
+import { PythonSidecarPool, type LoadedConfig, type RouterMode } from "@pifv/shared";
 import { FileExecutor, Ledger } from "@pifv/fs-guard";
 import { MockRouter, PiRuntimeHost, type SemanticRouter } from "@pifv/pi-bridge";
 
@@ -54,7 +50,10 @@ function uniquePaths(values: string[]): string[] {
 }
 
 /** Wires ledger, executor, unified sidecar pool, router and pipeline once. */
-export async function createRuntime(config: LoadedConfig, options: RuntimeOptions = {}): Promise<PipelineRuntime> {
+export async function createRuntime(
+  config: LoadedConfig,
+  options: RuntimeOptions = {},
+): Promise<PipelineRuntime> {
   const mode = options.routerMode ?? config.agent.router.mode;
   const ledger = await Ledger.open(config.paths.database, config.agent.database.driver);
 
@@ -73,8 +72,7 @@ export async function createRuntime(config: LoadedConfig, options: RuntimeOption
     trashDirName: config.agent.sandbox.trashDir,
   });
 
-  const poolConcurrency =
-    config.agent.extraction.concurrency ?? config.agent.router.pi.concurrency ?? 2;
+  const poolConcurrency = config.agent.extraction.concurrency ?? config.agent.router.pi.concurrency ?? 2;
   const sidecarPool = new PythonSidecarPool(config.agent.extraction, {
     maxWorkers: poolConcurrency,
   });

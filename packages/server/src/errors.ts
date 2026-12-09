@@ -9,12 +9,7 @@ export class ServerError extends Error {
   readonly code: ApiErrorCode;
   readonly details?: Record<string, unknown>;
 
-  constructor(
-    status: number,
-    code: ApiErrorCode,
-    message: string,
-    details?: Record<string, unknown>,
-  ) {
+  constructor(status: number, code: ApiErrorCode, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = "ServerError";
     this.status = status;

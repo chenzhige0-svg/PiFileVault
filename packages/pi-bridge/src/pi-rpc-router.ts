@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_DIRECTORY_TOP_LEVELS,
   assessUntrustedContent,
+  ignoreExpectedError,
   meaningfulFileNameTokens,
   sanitizeUntrustedText,
   type ActionPlan,
@@ -139,8 +140,9 @@ export function extractJsonObject(text: string): unknown {
     try {
       const value: unknown = JSON.parse(candidate);
       if (!best || (match.index ?? 0) >= best.index) best = { value, index: match.index ?? 0 };
-    } catch {
+    } catch (parseError) {
       // try the next block / fallback
+      ignoreExpectedError(parseError);
     }
   }
 
@@ -171,8 +173,9 @@ export function extractJsonObject(text: string): unknown {
           try {
             const value: unknown = JSON.parse(text.slice(start, index + 1));
             if (!best || start >= best.index) best = { value, index: start };
-          } catch {
+          } catch (parseError) {
             // not a JSON object; keep scanning
+            ignoreExpectedError(parseError);
           }
           break;
         }
@@ -219,7 +222,7 @@ export function collectPromptImages(profile: FileProfile): PromptImage[] {
 /** Locates the compiled (or source) router-tools extension next to this module. */
 export function resolveRouterToolsExtension(): string | undefined {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  for (const candidate of ["router-tools.extension.js", "router-tools.extension.ts"]) {
+  for (const candidate of ["router-tools.js", "router-tools.ts"]) {
     const file = path.join(here, candidate);
     if (existsSync(file)) return file;
   }
@@ -235,7 +238,10 @@ export interface BuildPromptOptions {
 }
 
 function promptValue(value: string, maxLength = 120): string {
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 3)}...` : cleaned;
 }
 
@@ -345,8 +351,7 @@ function formatDirectorySections(
   let used = 0;
   let omitted = sorted.length - stableSelected.length;
 
-  for (let index = 0; index < stableSelected.length; index += 1) {
-    const directory = stableSelected[index]!;
+  for (const [index, directory] of stableSelected.entries()) {
     const line = formatDirectoryLine(directory, index < budget.maxDirectorySampleEntries);
     if (used + line.length + 1 > budget.maxDirectoryChars && stableLines.length > 0) {
       omitted += stableSelected.length - index;
@@ -447,15 +452,20 @@ function formatSourceContext(input: RouterInput): string {
       : []),
     ...(context.relativePath ? [`relative path: ${promptValue(context.relativePath, 300)}`] : []),
     ...(context.inferredDate ? [`inferred date: ${context.inferredDate}`] : []),
-    ...(context.channelOrProject
-      ? [`channel/project: ${promptValue(context.channelOrProject, 160)}`]
-      : []),
+    ...(context.channelOrProject ? [`channel/project: ${promptValue(context.channelOrProject, 160)}`] : []),
     ...(lifecycle
       ? [
           `lifecycle: ${lifecycle.state}, age ${lifecycle.ageDays.toFixed(1)} day(s), effective strategy ${lifecycle.strategy}${lifecycle.reason ? ` (${promptValue(lifecycle.reason, 160)})` : ""}`,
         ]
       : []),
-    ...(context.hints?.length ? [`hints: ${context.hints.slice(0, 12).map((hint) => promptValue(hint, 80)).join(", ")}`] : []),
+    ...(context.hints?.length
+      ? [
+          `hints: ${context.hints
+            .slice(0, 12)
+            .map((hint) => promptValue(hint, 80))
+            .join(", ")}`,
+        ]
+      : []),
   ];
   if (context.sidecarMetadata && Object.keys(context.sidecarMetadata).length > 0) {
     lines.push(
@@ -669,12 +679,7 @@ function quoteWindowsArgument(argument: string): string {
  * deprecated `shell: true` option. All arguments come from local config and
  * fixed flags; prompts travel over stdin.
  */
-function spawnPi(
-  command: string,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): ChildProcess {
+function spawnPi(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
   const options: SpawnOptions = {
     cwd,
     env,
@@ -702,8 +707,9 @@ function killChildTree(child: ChildProcess): void {
   }
   try {
     child.kill("SIGKILL");
-  } catch {
+  } catch (killError) {
     // already exited
+    ignoreExpectedError(killError);
   }
 }
 
@@ -768,7 +774,7 @@ export interface PiRpcRouterOptions {
  * the transcript so tokens do not grow quadratically and one file's semantics
  * cannot bleed into the next. A timeout, failed reset or crash tears the
  * session down and the next call starts a fresh process. When tools are
- * enabled, the process loads only the confined `router-tools.extension`;
+ * enabled, the process loads only the confined `router-tools` extension;
  * otherwise it runs with no tools.
  * Credentials are inherited from the environment (or pi's own auth store);
  * this class never accepts or stores API keys.
@@ -1021,7 +1027,11 @@ export class PiRpcRouter implements SemanticRouter {
       active.stateTimer = undefined;
     }
 
-    const payload: Record<string, unknown> = { id: active.commandId, type: "prompt", message: active.message };
+    const payload: Record<string, unknown> = {
+      id: active.commandId,
+      type: "prompt",
+      message: active.message,
+    };
     if (images.length > 0) payload.images = images;
     try {
       const stdin = session.child.stdin;
@@ -1045,7 +1055,12 @@ export class PiRpcRouter implements SemanticRouter {
       excludedRoots: [...new Set(options.excludedRoots ?? [])].sort(),
     });
     const current = this.session;
-    if (current && current.rootsKey === rootsKey && current.child.exitCode === null && current.child.signalCode === null) {
+    if (
+      current &&
+      current.rootsKey === rootsKey &&
+      current.child.exitCode === null &&
+      current.child.signalCode === null
+    ) {
       return current;
     }
     if (current) {
@@ -1100,7 +1115,10 @@ export class PiRpcRouter implements SemanticRouter {
     });
 
     child.on("error", (error) => {
-      this.failSession(session, new RouterError(`Could not run pi (${this.config.command}): ${error.message}`));
+      this.failSession(
+        session,
+        new RouterError(`Could not run pi (${this.config.command}): ${error.message}`),
+      );
     });
 
     child.on("exit", (code) => {
@@ -1111,7 +1129,9 @@ export class PiRpcRouter implements SemanticRouter {
         const stderr = session.stderr.trim();
         this.rejectActive(
           session,
-          new RouterError(`pi exited before settling (code ${String(code)}). ${stderr || "No stderr output."}`),
+          new RouterError(
+            `pi exited before settling (code ${String(code)}). ${stderr || "No stderr output."}`,
+          ),
         );
       }
     });
@@ -1169,7 +1189,10 @@ export class PiRpcRouter implements SemanticRouter {
       }
       if (record.id !== active.commandId) return;
       if (record.success === false) {
-        this.failSession(session, new RouterError(`pi rejected the prompt: ${record.error ?? "unknown error"}`));
+        this.failSession(
+          session,
+          new RouterError(`pi rejected the prompt: ${record.error ?? "unknown error"}`),
+        );
         return;
       }
       if (record.data?.disposition === "handled") {
@@ -1206,8 +1229,9 @@ export class PiRpcRouter implements SemanticRouter {
       if (!payload) return;
       try {
         active.submittedPlan = JSON.parse(payload);
-      } catch {
+      } catch (parseError) {
         // The assistant text may still contain a valid JSON fallback.
+        ignoreExpectedError(parseError);
       }
       return;
     }
@@ -1238,7 +1262,9 @@ export class PiRpcRouter implements SemanticRouter {
       if (active.toolCalls > active.hardToolLimit && active.submittedPlan === undefined) {
         this.failSession(
           session,
-          new RouterError(`pi exceeded the ${active.hardToolLimit}-probe limit (hard limit) before submitting a plan`),
+          new RouterError(
+            `pi exceeded the ${active.hardToolLimit}-probe limit (hard limit) before submitting a plan`,
+          ),
         );
         return;
       }
@@ -1271,8 +1297,9 @@ export class PiRpcRouter implements SemanticRouter {
       const stdin = session.child.stdin;
       if (!stdin || stdin.destroyed) return;
       stdin.write(`${JSON.stringify({ type: "steer", message })}\n`);
-    } catch {
+    } catch (writeError) {
       // The hard probe limit still aborts the run if the steer is lost.
+      ignoreExpectedError(writeError);
     }
   }
 
@@ -1282,8 +1309,9 @@ export class PiRpcRouter implements SemanticRouter {
       const stdin = session.child.stdin;
       if (!stdin || stdin.destroyed) return;
       stdin.write(`${JSON.stringify({ type: "abort" })}\n`);
-    } catch {
+    } catch (writeError) {
       // The prompt timeout still tears the session down if the abort is lost.
+      ignoreExpectedError(writeError);
     }
   }
 
@@ -1314,4 +1342,3 @@ export class PiRpcRouter implements SemanticRouter {
     }
   }
 }
-

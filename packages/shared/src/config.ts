@@ -1,12 +1,13 @@
-import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { ZodError, z } from "zod";
 
 import { adapterPreset } from "./adapter-presets.js";
+import { writeFileAtomic, writeTextFile } from "./atomic-write.js";
+export { writeFileAtomic };
 import {
   AgentConfigSchema,
   DirectoryGovernanceSchema,
@@ -35,11 +36,7 @@ import { isSafeRelativePath, isInsideRoot } from "./paths.js";
 import { renameTemplateIssues } from "./rules.js";
 
 export type ConfigErrorCode =
-  | "CONFIG_ERROR"
-  | "FORBIDDEN_CONFIG_FIELD"
-  | "INVALID_CONFIG"
-  | "NOT_FOUND"
-  | "CONFLICT";
+  "CONFIG_ERROR" | "FORBIDDEN_CONFIG_FIELD" | "INVALID_CONFIG" | "NOT_FOUND" | "CONFLICT";
 
 export class ConfigError extends Error {
   readonly file?: string;
@@ -104,7 +101,9 @@ export function findRepoRoot(startDir = process.cwd()): string {
     }
     const parent = path.dirname(current);
     if (parent === current) {
-      throw new ConfigError("Could not find the PiFileVault repository root (pnpm-workspace.yaml + config/agent.yaml)");
+      throw new ConfigError(
+        "Could not find the PiFileVault repository root (pnpm-workspace.yaml + config/agent.yaml)",
+      );
     }
     current = parent;
   }
@@ -151,11 +150,7 @@ function formatZodError(error: ZodError): string {
     .join("; ");
 }
 
-function parseWithSchema<T>(
-  schema: { parse: (input: unknown) => T },
-  raw: unknown,
-  file: string,
-): T {
+function parseWithSchema<T>(schema: { parse: (input: unknown) => T }, raw: unknown, file: string): T {
   try {
     return schema.parse(raw);
   } catch (error) {
@@ -267,15 +262,17 @@ export async function loadProjectConfig(options: LoadConfigOptions = {}): Promis
 
   const databasePath = resolveFrom(
     repoRoot,
-    options.overrides?.databasePath ??
-      process.env.PIFV_DB_PATH ??
-      agent.database.path,
+    options.overrides?.databasePath ?? process.env.PIFV_DB_PATH ?? agent.database.path,
   );
   const extractorProject = resolveFrom(repoRoot, agent.extraction.projectDir);
 
   const routerMode =
     options.overrides?.routerMode ??
-    (process.env.PIFV_ROUTER === "pi" ? "pi" : process.env.PIFV_ROUTER === "mock" ? "mock" : agent.router.mode);
+    (process.env.PIFV_ROUTER === "pi"
+      ? "pi"
+      : process.env.PIFV_ROUTER === "mock"
+        ? "mock"
+        : agent.router.mode);
 
   const resolvedAgent: AgentConfig = {
     ...agent,
@@ -301,9 +298,7 @@ export async function loadProjectConfig(options: LoadConfigOptions = {}): Promis
         to: root,
         remap: Boolean(overrideRoot),
       });
-      return resolved.cacheGovernance
-        ? resolved
-        : { ...resolved, cacheGovernance: sourceCacheDefaults };
+      return resolved.cacheGovernance ? resolved : { ...resolved, cacheGovernance: sourceCacheDefaults };
     }),
   };
   validateSources(resolvedSources.sources);
@@ -402,27 +397,39 @@ export function validateSources(sources: SourcePolicy[]): void {
       try {
         new RegExp(pattern);
       } catch (cause) {
-        throw new ConfigError(`Invalid ignoreNamePatterns regex in source ${source.id}: ${pattern}`, undefined, {
-          cause,
-        });
+        throw new ConfigError(
+          `Invalid ignoreNamePatterns regex in source ${source.id}: ${pattern}`,
+          undefined,
+          {
+            cause,
+          },
+        );
       }
     }
     for (const pattern of source.includeNamePatterns ?? []) {
       try {
         new RegExp(pattern, "i");
       } catch (cause) {
-        throw new ConfigError(`Invalid includeNamePatterns regex in source ${source.id}: ${pattern}`, undefined, {
-          cause,
-        });
+        throw new ConfigError(
+          `Invalid includeNamePatterns regex in source ${source.id}: ${pattern}`,
+          undefined,
+          {
+            cause,
+          },
+        );
       }
     }
     for (const pattern of source.ignorePathPatterns ?? []) {
       try {
         new RegExp(pattern, "i");
       } catch (cause) {
-        throw new ConfigError(`Invalid ignorePathPatterns regex in source ${source.id}: ${pattern}`, undefined, {
-          cause,
-        });
+        throw new ConfigError(
+          `Invalid ignorePathPatterns regex in source ${source.id}: ${pattern}`,
+          undefined,
+          {
+            cause,
+          },
+        );
       }
     }
     if (
@@ -440,11 +447,9 @@ function validateRulePattern(ruleId: string, field: string, pattern: string): vo
     // Filename matching is case-insensitive, matching Windows semantics.
     new RegExp(pattern, "i");
   } catch (cause) {
-    throw new ConfigError(
-      `Rule ${ruleId}: invalid ${field} ${JSON.stringify(pattern)}`,
-      undefined,
-      { cause },
-    );
+    throw new ConfigError(`Rule ${ruleId}: invalid ${field} ${JSON.stringify(pattern)}`, undefined, {
+      cause,
+    });
   }
 }
 
@@ -473,7 +478,9 @@ export function validateRules(
     }
     ids.add(rule.id);
     if (!isSafeRelativePath(rule.action.targetDir)) {
-      throw new ConfigError(`Rule ${rule.id}: targetDir must be a safe relative path, got ${JSON.stringify(rule.action.targetDir)}`);
+      throw new ConfigError(
+        `Rule ${rule.id}: targetDir must be a safe relative path, got ${JSON.stringify(rule.action.targetDir)}`,
+      );
     }
     if (!isWorkspaceTargetDir(rule.action.targetDir, workspaceDir)) {
       throw new ConfigError(
@@ -622,9 +629,13 @@ export async function appendProposedRule(
     try {
       new RegExp(contentPattern, "i");
     } catch (cause) {
-      throw new ConfigError(`Proposed rule contentPattern is not a valid regex: ${contentPattern}`, undefined, {
-        cause,
-      });
+      throw new ConfigError(
+        `Proposed rule contentPattern is not a valid regex: ${contentPattern}`,
+        undefined,
+        {
+          cause,
+        },
+      );
     }
   }
   validateProposedSize("minSizeBytes", input.minSizeBytes);
@@ -650,7 +661,9 @@ export async function appendProposedRule(
       "A proposed rule needs at least one matcher: extensions, namePattern, mimePrefixes, sourceIds, archiveEntries, contentPattern or a size range",
     );
   }
-  const excludeNamePatterns = (input.excludeNamePatterns ?? []).map((pattern) => pattern.trim()).filter(Boolean);
+  const excludeNamePatterns = (input.excludeNamePatterns ?? [])
+    .map((pattern) => pattern.trim())
+    .filter(Boolean);
   for (const pattern of excludeNamePatterns) {
     try {
       new RegExp(pattern, "i");
@@ -660,14 +673,20 @@ export async function appendProposedRule(
       });
     }
   }
-  const excludeContentPatterns = (input.excludeContentPatterns ?? []).map((pattern) => pattern.trim()).filter(Boolean);
+  const excludeContentPatterns = (input.excludeContentPatterns ?? [])
+    .map((pattern) => pattern.trim())
+    .filter(Boolean);
   for (const pattern of excludeContentPatterns) {
     try {
       new RegExp(pattern, "i");
     } catch (cause) {
-      throw new ConfigError(`Proposed rule excludeContentPatterns is not a valid regex: ${pattern}`, undefined, {
-        cause,
-      });
+      throw new ConfigError(
+        `Proposed rule excludeContentPatterns is not a valid regex: ${pattern}`,
+        undefined,
+        {
+          cause,
+        },
+      );
     }
   }
   const renameTemplate = input.renameTemplate?.trim();
@@ -723,7 +742,9 @@ export async function appendProposedRule(
       existing = RulesFileSchema.parse(parseYaml(await readFile(file, "utf8")));
       validateRules(existing);
     } catch (cause) {
-      throw new ConfigError("Existing rules.proposed.yaml is invalid; refusing to overwrite it", file, { cause });
+      throw new ConfigError("Existing rules.proposed.yaml is invalid; refusing to overwrite it", file, {
+        cause,
+      });
     }
   }
 
@@ -732,11 +753,9 @@ export async function appendProposedRule(
   }
 
   const next: RulesFile = { rules: [...existing.rules, rule] };
-  await mkdir(configDir, { recursive: true });
-  await writeFile(
+  await writeTextFile(
     file,
     `# Proposed by the L3 agent. Test with \`pifv rules test\`, then merge with \`pifv rules promote\`.\n${stringifyYaml(next)}`,
-    "utf8",
   );
   return { file, rule };
 }
@@ -802,29 +821,6 @@ function insertRulesIntoYamlText(
     return `${text.slice(0, insertAt)}${body}\n${text.slice(insertAt)}`;
   }
   return `${text.replace(/\s+$/, "")}\n${body}\n`;
-}
-
-export async function writeFileAtomic(
-  file: string,
-  content: string,
-  verify?: (readBack: string) => void,
-): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    await writeFile(temporary, content, "utf8");
-    const readBack = await readFile(temporary, "utf8");
-    if (readBack !== content) {
-      throw new ConfigError("Atomic write verification failed: content mismatch after write", file, {
-        code: "CONFIG_ERROR",
-      });
-    }
-    verify?.(readBack);
-    await rename(temporary, file);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
-    throw error;
-  }
 }
 
 /**
@@ -1057,12 +1053,7 @@ export const PROTECTED_CONFIG_FIELDS = [
 
 const PROTECTED_CONFIG_FIELD_SET = new Set<string>(PROTECTED_CONFIG_FIELDS);
 
-const PROTECTED_AGENT_TOP_LEVEL_KEYS = new Set([
-  "sandbox",
-  "database",
-  "extraction",
-  "cacheGovernance",
-]);
+const PROTECTED_AGENT_TOP_LEVEL_KEYS = new Set(["sandbox", "database", "extraction", "cacheGovernance"]);
 
 const SAFE_ROUTER_KEYS = new Set(["mode", "pi"]);
 const PROTECTED_PI_KEYS = new Set(["command", "args"]);
@@ -1283,18 +1274,19 @@ export async function updateSourceConfig(
     });
   }
   if ("id" in patch && patch.id !== undefined && patch.id !== sourceId) {
-    throw new ConfigError(`Cannot rename source id ${sourceId} to ${String(patch.id)}`, file, {
+    throw new ConfigError(`Cannot rename source id ${sourceId} to ${JSON.stringify(patch.id)}`, file, {
       code: "INVALID_CONFIG",
     });
   }
 
   const { rawEntries, header } = readRawSourcesArray(file);
   const existingIndex = rawEntries.findIndex((entry) => entry.id === sourceId);
-  if (existingIndex < 0) {
+  const existingEntry = existingIndex >= 0 ? rawEntries[existingIndex] : undefined;
+  if (!existingEntry) {
     throw new ConfigError(`Source not found: ${sourceId}`, file, { code: "NOT_FOUND" });
   }
 
-  const mergedEntry = mergePartialRecord(rawEntries[existingIndex]!, patch);
+  const mergedEntry = mergePartialRecord(existingEntry, patch);
   mergedEntry.id = sourceId;
   const nextRawEntries = [...rawEntries];
   nextRawEntries[existingIndex] = mergedEntry;
@@ -1310,7 +1302,12 @@ export async function updateSourceConfig(
   verify(yamlText);
   await writeFileAtomic(file, yamlText, verify);
 
-  const updated = nextCandidate.sources[existingIndex]!;
+  const updated = nextCandidate.sources[existingIndex];
+  if (!updated) {
+    throw new ConfigError(`Updated source missing at index ${existingIndex}`, file, {
+      code: "INVALID_CONFIG",
+    });
+  }
   return { file, source: updated, sources: nextCandidate.sources };
 }
 
@@ -1340,7 +1337,7 @@ export async function updateActiveRule(
     throw new ConfigError("Rule update patch must be an object", file, { code: "INVALID_CONFIG" });
   }
   if ("id" in patch && patch.id !== undefined && patch.id !== ruleId) {
-    throw new ConfigError(`Cannot rename rule id ${ruleId} to ${String(patch.id)}`, file, {
+    throw new ConfigError(`Cannot rename rule id ${ruleId} to ${JSON.stringify(patch.id)}`, file, {
       code: "INVALID_CONFIG",
     });
   }
@@ -1352,10 +1349,10 @@ export async function updateActiveRule(
 
   const contextDefaults = readRuleValidationContext(configDir);
   const validationOptions: ValidateRulesOptions = {
-    ...(options.sourceIds ?? contextDefaults.sourceIds
+    ...((options.sourceIds ?? contextDefaults.sourceIds)
       ? { sourceIds: options.sourceIds ?? contextDefaults.sourceIds }
       : {}),
-    ...(options.workspaceDir ?? contextDefaults.workspaceDir
+    ...((options.workspaceDir ?? contextDefaults.workspaceDir)
       ? { workspaceDir: options.workspaceDir ?? contextDefaults.workspaceDir }
       : {}),
   };
@@ -1374,11 +1371,12 @@ export async function updateActiveRule(
     isPlainRecord(entry) ? entry : {},
   );
   const index = rawRules.findIndex((entry) => entry.id === ruleId);
-  if (index < 0) {
+  const existingRuleRaw = index >= 0 ? rawRules[index] : undefined;
+  if (!existingRuleRaw) {
     throw new ConfigError(`Rule not found: ${ruleId}`, file, { code: "NOT_FOUND" });
   }
 
-  const mergedRuleRaw = mergePartialRecord(rawRules[index]!, patch);
+  const mergedRuleRaw = mergePartialRecord(existingRuleRaw, patch);
   mergedRuleRaw.id = ruleId;
   parseWithSchema(RuleConfigSchema, mergedRuleRaw, file);
 
@@ -1396,7 +1394,11 @@ export async function updateActiveRule(
   verify(yamlText);
   await writeFileAtomic(file, yamlText, verify);
 
-  return { file, rule: nextValidated.rules[index]!, rules: nextValidated.rules };
+  const updatedRule = nextValidated.rules[index];
+  if (!updatedRule) {
+    throw new ConfigError(`Updated rule missing at index ${index}`, file, { code: "INVALID_CONFIG" });
+  }
+  return { file, rule: updatedRule, rules: nextValidated.rules };
 }
 
 /**
@@ -1413,10 +1415,10 @@ export async function deleteProposedRule(
   }
   const contextDefaults = readRuleValidationContext(configDir);
   const validationOptions: ValidateRulesOptions = {
-    ...(options.sourceIds ?? contextDefaults.sourceIds
+    ...((options.sourceIds ?? contextDefaults.sourceIds)
       ? { sourceIds: options.sourceIds ?? contextDefaults.sourceIds }
       : {}),
-    ...(options.workspaceDir ?? contextDefaults.workspaceDir
+    ...((options.workspaceDir ?? contextDefaults.workspaceDir)
       ? { workspaceDir: options.workspaceDir ?? contextDefaults.workspaceDir }
       : {}),
   };

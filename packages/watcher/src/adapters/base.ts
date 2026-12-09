@@ -91,7 +91,9 @@ export abstract class BaseSourceAdapter implements SourceAdapter {
       this.includePatterns = policy.includeNamePatterns.map((pattern) => new RegExp(pattern, "i"));
     }
     this.ignoreDirNames = new Set(
-      [...(defaults.ignoreDirNames ?? []), ...(policy.ignoreDirNames ?? [])].map((name) => name.toLowerCase()),
+      [...(defaults.ignoreDirNames ?? []), ...(policy.ignoreDirNames ?? [])].map((name) =>
+        name.toLowerCase(),
+      ),
     );
     this.ignorePathPatterns = (policy.ignorePathPatterns ?? []).map((pattern) => new RegExp(pattern, "i"));
     this.cacheExtensions = new Set((defaults.cacheExtensions ?? []).map(normalizeExt).filter(Boolean));

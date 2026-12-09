@@ -7,6 +7,7 @@ import {
   FileEventSchema,
   findMatchingWebpageFileForCompanionDir,
   findWebpageCompanionDir,
+  ignoreExpectedError,
   isInsideRoot,
 } from "@pifv/shared";
 import { watch } from "chokidar";
@@ -96,7 +97,12 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
   let closing = false;
 
   const notifyIdle = (): void => {
-    if (processActive !== 0 || processQueue.length !== 0 || stabilityActive !== 0 || stabilityQueue.length !== 0) {
+    if (
+      processActive !== 0 ||
+      processQueue.length !== 0 ||
+      stabilityActive !== 0 ||
+      stabilityQueue.length !== 0
+    ) {
       return;
     }
     for (const resolve of idleWaiters.splice(0)) resolve();
@@ -143,7 +149,12 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
   };
 
   const waitForIdle = (): Promise<void> => {
-    if (processActive === 0 && processQueue.length === 0 && stabilityActive === 0 && stabilityQueue.length === 0) {
+    if (
+      processActive === 0 &&
+      processQueue.length === 0 &&
+      stabilityActive === 0 &&
+      stabilityQueue.length === 0
+    ) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -239,7 +250,9 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
               await waitForDirStable(companionDir, {
                 stabilityMs: options.stabilityMs,
                 pollIntervalMs: options.pollIntervalMs,
-                ...(options.stabilityTimeoutMs !== undefined ? { timeoutMs: options.stabilityTimeoutMs } : {}),
+                ...(options.stabilityTimeoutMs !== undefined
+                  ? { timeoutMs: options.stabilityTimeoutMs }
+                  : {}),
                 ...(options.checkLocked ? { checkLocked: options.checkLocked } : {}),
                 signal: abort.signal,
               });
@@ -298,8 +311,9 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
                       handleFile(resolved);
                     }
                   })
-                  .catch(() => {
+                  .catch((statError: unknown) => {
                     // File no longer exists at the watched path.
+                    ignoreExpectedError(statError);
                   });
               }, 250).unref();
             } else {
@@ -413,8 +427,9 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
                       handleDir(resolved);
                     }
                   })
-                  .catch(() => {
+                  .catch((statError: unknown) => {
                     // Directory was already moved/deleted.
+                    ignoreExpectedError(statError);
                   });
               }, 250).unref();
             } else {
@@ -529,12 +544,13 @@ export async function startActivityWatcher(
     try {
       const info = await stat(path.resolve(candidate));
       if (info.isDirectory()) existingRoots.push(path.resolve(candidate));
-    } catch {
+    } catch (statError) {
       // Directory may not exist yet at startup
+      ignoreExpectedError(statError);
     }
   }
   if (existingRoots.length === 0) {
-    return { close: async () => undefined };
+    return { close: () => Promise.resolve() };
   }
 
   const debounceMs = Math.max(100, options.debounceMs ?? 600);

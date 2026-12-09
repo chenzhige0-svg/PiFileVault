@@ -12,8 +12,8 @@ import { createTestEnvironment, type TestEnvironment } from "./helpers.js";
 function financeRouter(): SemanticRouter {
   return {
     id: "mock",
-    async classify(input) {
-      return {
+    classify(input) {
+      return Promise.resolve({
         sourcePath: input.profile.path,
         targetDir: "Workspace/Finance",
         category: "Finance",
@@ -23,7 +23,7 @@ function financeRouter(): SemanticRouter {
         tags: ["invoice"],
         review: false,
         router: "mock",
-      } satisfies ActionPlan;
+      } satisfies ActionPlan);
     },
   };
 }

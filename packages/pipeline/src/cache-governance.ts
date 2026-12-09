@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  ignoreExpectedError,
   CACHE_SUBTYPES,
   isInsideRoot,
   isJunkFileName,
@@ -22,7 +23,9 @@ import {
   moveFileVerified,
   pathExists,
   probeFileLocked,
+  removeTrashObservationDir,
   sha256File,
+  writeTrashObservationManifest,
   type Ledger,
 } from "@pifv/fs-guard";
 import { createAdapter, type SourceAdapter } from "@pifv/watcher";
@@ -31,13 +34,7 @@ const DAY_MS = 86_400_000;
 
 export type CacheTemperature = "hot" | "warm" | "cold";
 export type CacheDisposition =
-  | "release"
-  | "keep"
-  | "protected"
-  | "locked"
-  | "temporary"
-  | "symlink"
-  | "unreadable";
+  "release" | "keep" | "protected" | "locked" | "temporary" | "symlink" | "unreadable";
 
 export interface CacheEntryAudit {
   path: string;
@@ -641,7 +638,7 @@ export class CacheGovernanceService {
       createdAt: now,
       status: "pending",
       dryRun: false,
-      ...(sourceIds.length === 1 ? { sourceId: sourceIds[0]! } : {}),
+      ...(sourceIds.length === 1 && sourceIds[0] ? { sourceId: sourceIds[0] } : {}),
       adapterId: "cache-governance",
       category: "CacheCleanup",
       targetDir: relativeObservationDir,
@@ -649,8 +646,6 @@ export class CacheGovernanceService {
       operations,
     };
 
-    await mkdir(observationDir, { recursive: true });
-    const manifestPath = path.join(observationDir, "manifest.json");
     const initialManifest = this.stageManifest({
       txId,
       now,
@@ -663,11 +658,20 @@ export class CacheGovernanceService {
       failures: [],
       report: full,
     });
-    await writeFile(manifestPath, JSON.stringify(initialManifest, null, 2), "utf8");
+    const manifestPath = await writeTrashObservationManifest({
+      sandboxRoot: this.config.agent.sandbox.root,
+      trashRoot: this.trashRoot,
+      observationDir,
+      manifestJson: JSON.stringify(initialManifest, null, 2),
+    });
     try {
       this.ledger.createTransaction(record);
     } catch (error) {
-      await rm(observationDir, { recursive: true, force: true }).catch(() => undefined);
+      await removeTrashObservationDir({
+        sandboxRoot: this.config.agent.sandbox.root,
+        trashRoot: this.trashRoot,
+        observationDir,
+      }).catch((cleanupError: unknown) => ignoreExpectedError(cleanupError));
       throw error;
     }
 
@@ -703,7 +707,11 @@ export class CacheGovernanceService {
     const totals = this.totalsOf(staged.map((entry) => entry.entry));
     if (staged.length === 0) {
       this.ledger.setTransactionStatus(txId, "failed", { notes: "No cache file could be staged" });
-      await rm(observationDir, { recursive: true, force: true }).catch(() => undefined);
+      await removeTrashObservationDir({
+        sandboxRoot: this.config.agent.sandbox.root,
+        trashRoot: this.trashRoot,
+        observationDir,
+      }).catch((cleanupError: unknown) => ignoreExpectedError(cleanupError));
       return {
         dryRun: false,
         report: this.compactReport(full, options),
@@ -744,7 +752,12 @@ export class CacheGovernanceService {
       failures,
       report: full,
     });
-    await writeFile(manifestPath, JSON.stringify(finalManifest, null, 2), "utf8");
+    await writeTrashObservationManifest({
+      sandboxRoot: this.config.agent.sandbox.root,
+      trashRoot: this.trashRoot,
+      observationDir,
+      manifestJson: JSON.stringify(finalManifest, null, 2),
+    });
 
     return {
       dryRun: false,
@@ -829,9 +842,16 @@ export class CacheGovernanceService {
         ? recordedDir
         : fallbackDir;
     if (!isInsideRoot(this.trashRoot, observationDir) || path.basename(observationDir) !== txId) {
-      throw new FsGuardError("INVALID_PATH", `Refusing to release an unsafe observation path: ${observationDir}`);
+      throw new FsGuardError(
+        "INVALID_PATH",
+        `Refusing to release an unsafe observation path: ${observationDir}`,
+      );
     }
-    await rm(observationDir, { recursive: true, force: true });
+    await removeTrashObservationDir({
+      sandboxRoot: this.config.agent.sandbox.root,
+      trashRoot: this.trashRoot,
+      observationDir,
+    });
     const released = this.ledger.markCacheObservationReleased(txId, now);
     if (!released) {
       throw new FsGuardError(
@@ -894,7 +914,9 @@ export class CacheGovernanceService {
       );
     }
     if (selected.length === 0) {
-      warnings.push("No enabled cache/mixed L2 sources. Enable one in config/sources.yaml or select a fixture source explicitly.");
+      warnings.push(
+        "No enabled cache/mixed L2 sources. Enable one in config/sources.yaml or select a fixture source explicitly.",
+      );
     }
     return { selected, warnings };
   }
@@ -928,11 +950,11 @@ export class CacheGovernanceService {
       const thresholdBytes =
         options.bloatThresholdBytes !== undefined
           ? configuredThreshold
-          : source.bloatThresholdBytes ??
+          : (source.bloatThresholdBytes ??
             (source.cacheGovernance
               ? source.cacheGovernance.bloatWarnThresholdMb * 1024 * 1024
               : undefined) ??
-            configuredThreshold;
+            configuredThreshold);
       const sourceColdAfterDays = source.cacheGovernance?.coldCacheDays ?? policy.coldAfterDays;
       const sourceAudit: CacheSourceAudit = {
         sourceId: source.id,
@@ -1093,8 +1115,8 @@ export class CacheGovernanceService {
   ): Promise<void> {
     const queue: Array<{ directory: string; depth: number }> = [{ directory: source.root, depth: 0 }];
 
-    while (queue.length > 0) {
-      const current = queue.shift()!;
+    let current: { directory: string; depth: number } | undefined;
+    while ((current = queue.shift()) !== undefined) {
       let directoryEntries;
       try {
         directoryEntries = await readdir(current.directory, { withFileTypes: true });
@@ -1459,10 +1481,7 @@ function summarizeEntries(
   };
 }
 
-function summarizeSoftware(
-  sources: CacheSourceAudit[],
-  thresholdBytes: number,
-): CacheSoftwareSummary[] {
+function summarizeSoftware(sources: CacheSourceAudit[], thresholdBytes: number): CacheSoftwareSummary[] {
   const groups = new Map<string, CacheSourceAudit[]>();
   for (const source of sources) {
     const group = groups.get(source.software) ?? [];

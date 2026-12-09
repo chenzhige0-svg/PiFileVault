@@ -83,7 +83,7 @@ describe("router prompt context", () => {
           inferredDate: "2026-01-15",
           channelOrProject: "ProjectA",
           entryClass: "cache",
-          classificationReason: "cache directory \"thumb\"",
+          classificationReason: 'cache directory "thumb"',
           hints: ["entry:cache", "date-source:path"],
           lifecycle: {
             state: "cold",

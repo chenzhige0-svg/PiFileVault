@@ -1,6 +1,12 @@
 import path from "node:path";
 
-import { isInsideRoot, type ActionPlan, type PiRouterConfig, type PythonSidecarPool } from "@pifv/shared";
+import {
+  ignoreExpectedError,
+  isInsideRoot,
+  type ActionPlan,
+  type PiRouterConfig,
+  type PythonSidecarPool,
+} from "@pifv/shared";
 
 import { planFromDecision } from "./pi-decision.js";
 import {
@@ -82,7 +88,7 @@ function assistantText(event: { message?: { role?: string; content?: unknown } }
 }
 
 function abortError(signal?: AbortSignal): RouterError {
-  const reason = signal?.reason;
+  const reason: unknown = signal?.reason;
   const detail = reason instanceof Error && reason.message ? `: ${reason.message}` : "";
   return new RouterError(`pi classification aborted${detail}`, {
     ...(reason !== undefined ? { cause: reason } : {}),
@@ -139,8 +145,7 @@ export class PiRuntimeHost implements SemanticRouter {
     this.baseRoots = uniquePaths(options.roots ?? []);
     this.tools = config.tools !== false;
     this.concurrency = Math.max(1, Math.min(8, config.concurrency ?? DEFAULT_CONCURRENCY));
-    this.factory =
-      options.createSession ?? createPiSdkSessionFactory(config, this.cwd);
+    this.factory = options.createSession ?? createPiSdkSessionFactory(config, this.cwd);
     this.searchLedger = options.searchLedger;
     this.sidecarPool = options.sidecarPool;
   }
@@ -164,7 +169,8 @@ export class PiRuntimeHost implements SemanticRouter {
     this.startedCount += 1;
     try {
       const outcome = await this.runSession(systemPrompt, userPrompt, images, scope, options);
-      const raw = outcome.submittedPlan !== undefined ? outcome.submittedPlan : extractJsonObject(outcome.text);
+      const raw =
+        outcome.submittedPlan !== undefined ? outcome.submittedPlan : extractJsonObject(outcome.text);
       const plan = planFromDecision(input, raw);
       this.completedCount += 1;
       return {
@@ -243,8 +249,9 @@ export class PiRuntimeHost implements SemanticRouter {
       sessions.map(async (session) => {
         try {
           await session.abort();
-        } catch {
+        } catch (abortError) {
           // the session may already be settled
+          ignoreExpectedError(abortError);
         }
         session.dispose();
       }),
@@ -264,10 +271,7 @@ export class PiRuntimeHost implements SemanticRouter {
     // Narrow read roots per classification: allow Workspace (existing destination
     // folders) plus the exact file being classified and a shallow depth-1 listing
     // of its parent directory. Foreign L1/L2 source roots are explicitly excluded.
-    const roots = uniquePaths([
-      ...this.baseRoots,
-      ...(workspaceRoot ? [workspaceRoot] : []),
-    ]);
+    const roots = uniquePaths([...this.baseRoots, ...(workspaceRoot ? [workspaceRoot] : [])]);
     const excludedRoots = uniquePaths(
       (input.sourceRoots ?? []).filter((sourceRoot) => !isInsideRoot(sourceRoot, file)),
     );
@@ -322,8 +326,9 @@ export class PiRuntimeHost implements SemanticRouter {
         if (needsAbort) {
           try {
             await session.abort();
-          } catch {
+          } catch (abortError) {
             // the provider may have already closed the run
+            ignoreExpectedError(abortError);
           }
         }
         session.dispose();
@@ -358,7 +363,10 @@ export class PiRuntimeHost implements SemanticRouter {
       let graceTimer: NodeJS.Timeout | undefined;
       let unsubscribe = (): void => undefined;
 
-      const finish = (error?: Error, value?: { text: string; submittedPlan?: unknown; toolCalls: number }): void => {
+      const finish = (
+        error?: Error,
+        value?: { text: string; submittedPlan?: unknown; toolCalls: number },
+      ): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -369,8 +377,7 @@ export class PiRuntimeHost implements SemanticRouter {
         else resolve(value ?? { text: assistantTexts.join("\n\n"), toolCalls });
       };
 
-      const failure = (): RouterError =>
-        timedOut ? timeoutError(timeoutMs) : abortError(signal);
+      const failure = (): RouterError => (timedOut ? timeoutError(timeoutMs) : abortError(signal));
 
       const beginAbort = (): void => {
         if (aborting || settled) return;
@@ -412,10 +419,9 @@ export class PiRuntimeHost implements SemanticRouter {
           if (toolCalls > hardToolLimit) {
             setNeedsAbort(true);
             finish(
-              new RouterError(
-                `pi exceeded the ${hardToolLimit}-probe hard limit before submitting a plan`,
-                { code: "protocol" },
-              ),
+              new RouterError(`pi exceeded the ${hardToolLimit}-probe hard limit before submitting a plan`, {
+                code: "protocol",
+              }),
             );
             void Promise.resolve(session.abort()).catch(() => undefined);
           }
@@ -446,9 +452,12 @@ export class PiRuntimeHost implements SemanticRouter {
         if (event.type === "extension_ui_request") {
           setNeedsAbort(true);
           finish(
-            new RouterError("pi requested interactive extension UI; headless routing must stay non-interactive", {
-              code: "protocol",
-            }),
+            new RouterError(
+              "pi requested interactive extension UI; headless routing must stay non-interactive",
+              {
+                code: "protocol",
+              },
+            ),
           );
         }
       });
@@ -457,10 +466,13 @@ export class PiRuntimeHost implements SemanticRouter {
         finish(
           error instanceof RouterError
             ? error
-            : new RouterError(`pi SDK prompt failed: ${error instanceof Error ? error.message : String(error)}`, {
-                cause: error,
-                code: "protocol",
-              }),
+            : new RouterError(
+                `pi SDK prompt failed: ${error instanceof Error ? error.message : String(error)}`,
+                {
+                  cause: error,
+                  code: "protocol",
+                },
+              ),
         );
       });
     });

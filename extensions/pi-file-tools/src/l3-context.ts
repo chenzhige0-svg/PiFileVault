@@ -9,12 +9,8 @@
 import path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { RouterMode } from "@pifv/shared";
-import {
-  overrideStoredPlanItem,
-  type PifvContextSnapshot,
-  type PipelineRuntime,
-} from "@pifv/pipeline";
+import { ignoreExpectedError, type RouterMode } from "@pifv/shared";
+import { overrideStoredPlanItem, type PifvContextSnapshot, type PipelineRuntime } from "@pifv/pipeline";
 import { Type, type Static } from "typebox";
 
 import type { PlanStore } from "./plan-store.js";
@@ -59,13 +55,19 @@ interface ContextBundle {
 const RecallSchema = Type.Object({
   path: Type.Optional(Type.String({ description: "Optional file path to match against past corrections" })),
   extension: Type.Optional(Type.String({ description: "Extension filter, for example .pdf" })),
-  keyword: Type.Optional(Type.String({ description: "Substring matched against names, folders and reasons" })),
-  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+  keyword: Type.Optional(
+    Type.String({ description: "Substring matched against names, folders and reasons" }),
+  ),
+  limit: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: 20, description: "Maximum correction entries returned" }),
+  ),
 });
 type RecallArgs = Static<typeof RecallSchema>;
 
 const ReviewListSchema = Type.Object({
-  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+  limit: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: 100, description: "Maximum pending review items returned" }),
+  ),
 });
 type ReviewListArgs = Static<typeof ReviewListSchema>;
 
@@ -79,7 +81,11 @@ const ResolveReviewSchema = Type.Object({
     Type.String({ minLength: 1, description: "Workspace/... relative directory chosen by the user" }),
   ),
   targetName: Type.Optional(
-    Type.String({ minLength: 1, maxLength: 200, description: "Optional destination filename (preserving original extension)" }),
+    Type.String({
+      minLength: 1,
+      maxLength: 200,
+      description: "Optional destination filename (preserving original extension)",
+    }),
   ),
   restoreName: Type.Optional(
     Type.Boolean({ description: "Keep or restore originalName when moving out of _Review" }),
@@ -92,7 +98,9 @@ const OverridePlanSchema = Type.Object({
   planId: Type.String({ minLength: 1, maxLength: 120, description: "planId returned by plan_batch" }),
   sourcePath: Type.String({ minLength: 1, description: "Source path of the entry to override" }),
   targetDir: Type.String({ minLength: 1, description: "New Workspace/... relative directory" }),
-  targetName: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Optional new basename" })),
+  targetName: Type.Optional(
+    Type.String({ minLength: 1, maxLength: 200, description: "Optional new basename" }),
+  ),
   reason: Type.String({ minLength: 1, maxLength: 500, description: "Why the original proposal was wrong" }),
 });
 type OverridePlanArgs = Static<typeof OverridePlanSchema>;
@@ -119,8 +127,9 @@ function setFooterStatus(ctx: ExtensionContext, value: string | undefined): void
   if (ctx.mode !== "tui") return;
   try {
     ctx.ui.setStatus(STATUS_KEY, value);
-  } catch {
+  } catch (statusError) {
     // The UI may already be tearing down; status is best-effort.
+    ignoreExpectedError(statusError);
   }
 }
 
@@ -189,7 +198,7 @@ export class L3ContextManager {
       await this.refreshStatus(ctx, true);
     });
 
-    pi.on("session_shutdown", async (_event, ctx) => {
+    pi.on("session_shutdown", (_event, ctx) => {
       this.invalidate();
       setFooterStatus(ctx, undefined);
     });
@@ -232,7 +241,8 @@ export class L3ContextManager {
           const items = await runtime.review.list(params.limit ?? 20);
           if (items.length === 0) return deps.text("Review queue is empty.");
           const lines = items.map((item) => {
-            const confidence = item.confidence !== undefined ? ` confidence=${item.confidence.toFixed(2)}` : "";
+            const confidence =
+              item.confidence !== undefined ? ` confidence=${item.confidence.toFixed(2)}` : "";
             const suggestion = item.suggestedDir ? ` suggested=${item.suggestedDir}` : " suggested=(none)";
             const renameHint = item.suggestedName ? ` suggestedName=${item.suggestedName}` : "";
             const notes = item.notes ? `\n   reasons: ${item.notes}` : "";
@@ -257,7 +267,9 @@ export class L3ContextManager {
         }
         if (params.suggestedDir) {
           if (!ctx.hasUI) {
-            return deps.text("No interactive confirmation is available; batch review items were not changed.");
+            return deps.text(
+              "No interactive confirmation is available; batch review items were not changed.",
+            );
           }
           try {
             const runtime = await deps.runtimeFor("mock");
@@ -287,6 +299,10 @@ export class L3ContextManager {
         if (Boolean(params.approve) === Boolean(params.toDir)) {
           return deps.text("Pass exactly one of approve or toDir.");
         }
+        const txId = params.txId;
+        if (!txId) {
+          return deps.text("Pass txId (or suggestedDir for batch approval).");
+        }
         if (!ctx.hasUI) {
           return deps.text("No interactive confirmation is available; the review item was not changed.");
         }
@@ -295,10 +311,10 @@ export class L3ContextManager {
           const target = params.toDir ?? "(the router's suggested directory)";
           const confirmed = await ctx.ui.confirm(
             "Resolve PiFileVault _Review item?",
-            `${params.txId}\nDestination: ${target}\nThis moves a real file out of _Review.`,
+            `${txId}\nDestination: ${target}\nThis moves a real file out of _Review.`,
           );
           if (!confirmed) return deps.text("Cancelled. The review item was not changed.");
-          const result = await runtime.review.resolve(params.txId!, {
+          const result = await runtime.review.resolve(txId, {
             ...(params.toDir ? { toDir: params.toDir } : {}),
             ...(params.approve ? { approve: true } : {}),
             ...(params.targetName ? { targetName: params.targetName } : {}),
@@ -315,7 +331,9 @@ export class L3ContextManager {
           if (result.txId) lines.push(`transaction: ${result.txId}`);
           if (result.promotionError) lines.push(`! rule promotion failed: ${result.promotionError}`);
           for (const proposal of result.promoted) {
-            lines.push(`proposed rule ${proposal.ruleId} -> ${proposal.targetDir} (${proposal.sampleCount} samples)`);
+            lines.push(
+              `proposed rule ${proposal.ruleId} -> ${proposal.targetDir} (${proposal.sampleCount} samples)`,
+            );
           }
           return deps.text(lines.join("\n"));
         } catch (error) {
@@ -382,12 +400,7 @@ export class L3ContextManager {
 
   private async bundle(force = false, keyword?: string): Promise<ContextBundle> {
     const now = Date.now();
-    if (
-      !force &&
-      this.cache &&
-      this.cache.keyword === keyword &&
-      now - this.cache.at < CONTEXT_TTL_MS
-    ) {
+    if (!force && this.cache && this.cache.keyword === keyword && now - this.cache.at < CONTEXT_TTL_MS) {
       return this.cache;
     }
     const runtime = await this.deps.runtimeFor("mock");

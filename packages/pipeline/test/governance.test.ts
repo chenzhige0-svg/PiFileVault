@@ -34,10 +34,7 @@ const existingDirs: DirectorySnapshot[] = [
   { path: "Workspace/Software", fileCount: 0, sampleFiles: [] },
 ];
 
-function evaluate(
-  targetDir: string,
-  overrides: Partial<Parameters<typeof evaluateDirectoryTarget>[0]> = {},
-) {
+function evaluate(targetDir: string, overrides: Partial<Parameters<typeof evaluateDirectoryTarget>[0]> = {}) {
   return evaluateDirectoryTarget({
     targetDir,
     workspaceDir: "Workspace",
@@ -166,7 +163,11 @@ describe("directory governance", () => {
   });
 
   it("allows legitimate subtype directories under a top-level", () => {
-    for (const targetDir of ["Workspace/Career/Resumes", "Workspace/Finance/Invoices", "Workspace/Software/Apps"]) {
+    for (const targetDir of [
+      "Workspace/Career/Resumes",
+      "Workspace/Finance/Invoices",
+      "Workspace/Software/Apps",
+    ]) {
       const result = evaluate(targetDir, {
         modelClaimedNewDir: true,
         policy: { ...policy, requireConfirmationForNewDirs: false },

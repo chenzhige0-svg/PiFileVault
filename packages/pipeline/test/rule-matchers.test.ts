@@ -48,12 +48,8 @@ describe("rule matcher extensions", () => {
   });
 
   it("enforces size bounds", () => {
-    expect(
-      matcher.match(profileFor("invoice-2026.pdf", { size: 512 }), "copy", "wechat"),
-    ).toBeUndefined();
-    expect(
-      matcher.match(profileFor("invoice-2026.pdf", { size: 6_000 }), "copy", "wechat"),
-    ).toBeUndefined();
+    expect(matcher.match(profileFor("invoice-2026.pdf", { size: 512 }), "copy", "wechat")).toBeUndefined();
+    expect(matcher.match(profileFor("invoice-2026.pdf", { size: 6_000 }), "copy", "wechat")).toBeUndefined();
   });
 
   it("renders the rename template with the source mtime and keeps the extension", () => {

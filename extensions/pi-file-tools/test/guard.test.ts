@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 import { loadProjectConfig } from "@pifv/shared";
 import { describe, expect, it } from "vitest";
 
-import { createGuardPolicy, createGuardPolicyFromPaths, evaluateToolCall, evaluateUserBash } from "../guard.js";
+import {
+  createGuardPolicy,
+  createGuardPolicyFromPaths,
+  evaluateToolCall,
+  evaluateUserBash,
+} from "../src/guard.js";
 
 function policy(strict = false, sourceRoots: string[] = []) {
   const repoRoot = path.join(os.tmpdir(), "pifv-guard-repo");
@@ -37,26 +42,33 @@ describe("pifv-guard", () => {
     const guard = policy();
     expect(decide("write", { path: guard.ledgerPath }, guard.repoRoot, guard).block).toBe(true);
     expect(decide("write", { path: `${guard.ledgerPath}-wal` }, guard.repoRoot, guard).block).toBe(true);
-    expect(decide("edit", { path: path.join(guard.configDir, "rules.yaml") }, guard.repoRoot, guard).block).toBe(
+    expect(
+      decide("edit", { path: path.join(guard.configDir, "rules.yaml") }, guard.repoRoot, guard).block,
+    ).toBe(true);
+    expect(
+      decide("edit", { path: path.join(guard.configDir, "agent.yaml") }, guard.repoRoot, guard).block,
+    ).toBe(true);
+    expect(decide("write", { path: path.join(guard.repoRoot, ".env") }, guard.repoRoot, guard).block).toBe(
       true,
     );
-    expect(decide("edit", { path: path.join(guard.configDir, "agent.yaml") }, guard.repoRoot, guard).block).toBe(
-      true,
-    );
-    expect(decide("write", { path: path.join(guard.repoRoot, ".env") }, guard.repoRoot, guard).block).toBe(true);
   });
 
   it("allows the explicitly controlled edit zones", () => {
     const guard = policy();
     expect(
-      decide("write", { path: path.join(guard.configDir, "rules.proposed.yaml") }, guard.repoRoot, guard).block,
-    ).toBe(false);
-    expect(decide("edit", { path: path.join(guard.configDir, "taxonomy.md") }, guard.repoRoot, guard).block).toBe(
-      false,
-    );
-    expect(
-      decide("write", { path: path.join(guard.repoRoot, "extensions", "skills", "x", "SKILL.md") }, guard.repoRoot, guard)
+      decide("write", { path: path.join(guard.configDir, "rules.proposed.yaml") }, guard.repoRoot, guard)
         .block,
+    ).toBe(false);
+    expect(
+      decide("edit", { path: path.join(guard.configDir, "taxonomy.md") }, guard.repoRoot, guard).block,
+    ).toBe(false);
+    expect(
+      decide(
+        "write",
+        { path: path.join(guard.repoRoot, "extensions", "skills", "x", "SKILL.md") },
+        guard.repoRoot,
+        guard,
+      ).block,
     ).toBe(false);
   });
 
@@ -84,20 +96,29 @@ describe("pifv-guard", () => {
     expect(evaluateUserBash(`Remove-Item -Recurse "${workspace}"`, guard.repoRoot, guard).block).toBe(true);
     expect(evaluateUserBash(`rm -rf "${workspace}/a.pdf"`, guard.repoRoot, guard).block).toBe(true);
     expect(evaluateUserBash(`echo hi > "${workspace}/a.txt"`, guard.repoRoot, guard).block).toBe(true);
-    expect(evaluateUserBash(`move "${workspace}/a.pdf" "${workspace}/b.pdf"`, guard.repoRoot, guard).block).toBe(
-      true,
-    );
     expect(
-      evaluateUserBash(`node -e "require('fs').rmSync('${workspace}', { recursive: true })"`, guard.repoRoot, guard)
-        .block,
+      evaluateUserBash(`move "${workspace}/a.pdf" "${workspace}/b.pdf"`, guard.repoRoot, guard).block,
     ).toBe(true);
-    expect(evaluateUserBash(`tar -xf archive.zip -C "${guard.sandboxRoot}"`, guard.repoRoot, guard).block).toBe(true);
+    expect(
+      evaluateUserBash(
+        `node -e "require('fs').rmSync('${workspace}', { recursive: true })"`,
+        guard.repoRoot,
+        guard,
+      ).block,
+    ).toBe(true);
+    expect(
+      evaluateUserBash(`tar -xf archive.zip -C "${guard.sandboxRoot}"`, guard.repoRoot, guard).block,
+    ).toBe(true);
   });
 
   it("blocks relative mutations while the cwd is inside the sandbox", () => {
     const guard = policy();
-    expect(evaluateUserBash("rm invoice.pdf", path.join(guard.sandboxRoot, "Workspace"), guard).block).toBe(true);
-    expect(evaluateUserBash("del invoice.pdf", path.join(guard.sandboxRoot, "Workspace"), guard).block).toBe(true);
+    expect(evaluateUserBash("rm invoice.pdf", path.join(guard.sandboxRoot, "Workspace"), guard).block).toBe(
+      true,
+    );
+    expect(evaluateUserBash("del invoice.pdf", path.join(guard.sandboxRoot, "Workspace"), guard).block).toBe(
+      true,
+    );
   });
 
   it("leaves read-only and ordinary repository commands alone", () => {
@@ -110,7 +131,9 @@ describe("pifv-guard", () => {
 
   it("blocks destructive commands aimed at system locations", () => {
     const guard = policy();
-    expect(evaluateUserBash("Remove-Item -Recurse C:\\Windows\\System32", guard.repoRoot, guard).block).toBe(true);
+    expect(evaluateUserBash("Remove-Item -Recurse C:\\Windows\\System32", guard.repoRoot, guard).block).toBe(
+      true,
+    );
     expect(evaluateUserBash("del C:\\", guard.repoRoot, guard).block).toBe(true);
   });
 
@@ -135,8 +158,7 @@ describe("pifv-guard", () => {
       true,
     );
     expect(
-      decide("bash", { command: `node -e "fs.rmSync('config/sources.yaml')"` }, guard.repoRoot, guard)
-        .block,
+      decide("bash", { command: `node -e "fs.rmSync('config/sources.yaml')"` }, guard.repoRoot, guard).block,
     ).toBe(true);
     expect(
       decide(
@@ -147,23 +169,19 @@ describe("pifv-guard", () => {
       ).block,
     ).toBe(true);
     expect(decide("bash", { command: "del %PIFV_DB_PATH%" }, guard.repoRoot, guard).block).toBe(true);
+    expect(decide("bash", { command: `rm "${extDownloads}/setup.exe"` }, guard.repoRoot, guard).block).toBe(
+      true,
+    );
     expect(
-      decide("bash", { command: `rm "${extDownloads}/setup.exe"` }, guard.repoRoot, guard).block,
-    ).toBe(true);
-    expect(
-      decide(
-        "powershell",
-        { command: "powershell -EncodedCommand ZQBjAGgAbwAgADEA" },
-        guard.repoRoot,
-        guard,
-      ).block,
+      decide("powershell", { command: "powershell -EncodedCommand ZQBjAGgAbwAgADEA" }, guard.repoRoot, guard)
+        .block,
     ).toBe(true);
   });
 
   it("protects core source and gates non-allowlisted shell commands in strict safe mode", () => {
     const guard = policy(true);
     expect(
-      decide("bash", { command: "rm extensions/pi-file-tools/guard.ts" }, guard.repoRoot, guard).block,
+      decide("bash", { command: "rm extensions/pi-file-tools/src/guard.ts" }, guard.repoRoot, guard).block,
     ).toBe(true);
     expect(
       decide("bash", { command: "echo pwn > packages/shared/src/index.ts" }, guard.repoRoot, guard).block,
@@ -177,9 +195,9 @@ describe("pifv-guard", () => {
     expect(decide("bash", { command: "pnpm cli rules analyze" }, guard.repoRoot, guard)).toEqual({
       block: false,
     });
-    expect(
-      decide("bash", { command: "git status && pnpm cli review list" }, guard.repoRoot, guard),
-    ).toEqual({ block: false });
+    expect(decide("bash", { command: "git status && pnpm cli review list" }, guard.repoRoot, guard)).toEqual({
+      block: false,
+    });
 
     // Non-allowlisted shell commands require interactive confirmation rather than silent pass-through.
     const confirmDecision = decide(

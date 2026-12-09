@@ -13,7 +13,9 @@ import {
   wechatPathInfo,
 } from "../src/index.js";
 
-function source(overrides: Partial<SourcePolicy> & Pick<SourcePolicy, "id" | "adapter" | "root">): SourcePolicy {
+function source(
+  overrides: Partial<SourcePolicy> & Pick<SourcePolicy, "id" | "adapter" | "root">,
+): SourcePolicy {
   return SourcePolicySchema.parse({
     kind: "l2",
     enabled: true,
@@ -233,9 +235,7 @@ describe("app-export adapter", () => {
 
     expect(appExportProject(root, file)).toBe("BrandX");
 
-    const adapter = createAdapter(
-      source({ id: "app", adapter: "app-export", root, strategy: "copy" }),
-    );
+    const adapter = createAdapter(source({ id: "app", adapter: "app-export", root, strategy: "copy" }));
     expect(adapter.shouldIgnore(path.join(root, "GPUCache", "data.bin"))).toBe(true);
     const info = await stat(file);
     const context = SourceContextSchema.parse(

@@ -19,13 +19,7 @@ export abstract class ThirdPartyBaseAdapter extends BaseSourceAdapter {
         ".lock",
         ...(defaults.ignoreExtensions ?? []),
       ],
-      ignoreNamePatterns: [
-        "^~\\$",
-        "^\\.",
-        "^_cache",
-        "^cache_",
-        ...(defaults.ignoreNamePatterns ?? []),
-      ],
+      ignoreNamePatterns: ["^~\\$", "^\\.", "^_cache", "^cache_", ...(defaults.ignoreNamePatterns ?? [])],
       cacheExtensions: [".thumb", ".thumbnail", ".log", ...(defaults.cacheExtensions ?? [])],
       cacheDirNames: [
         "cache",

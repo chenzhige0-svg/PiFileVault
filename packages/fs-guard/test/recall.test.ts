@@ -55,7 +55,10 @@ describe("correction recall", () => {
       reason: "client ACME invoices belong in Finance",
     });
 
-    const byPath = ledger.recallFeedback({ path: "D:\\PiFileVault\\Workspace\\Finance\\invoice-2026.pdf" }, 5);
+    const byPath = ledger.recallFeedback(
+      { path: "D:\\PiFileVault\\Workspace\\Finance\\invoice-2026.pdf" },
+      5,
+    );
     expect(byPath[0]?.fileName).toBe("invoice-2025.pdf");
 
     const recent = ledger.recallFeedback({}, 5);
@@ -80,7 +83,11 @@ describe("correction recall", () => {
 
     const preferences = ledger.listPromotablePreferences(2);
     expect(preferences).toHaveLength(1);
-    expect(ledger.listFeedbackSamples(preferences[0]!, 10)).toHaveLength(2);
+    const firstPreference = preferences[0];
+    expect(firstPreference).toBeDefined();
+    if (firstPreference) {
+      expect(ledger.listFeedbackSamples(firstPreference, 10)).toHaveLength(2);
+    }
   });
 
   it("migrates a legacy feedback table before creating the corrections view", async () => {

@@ -174,7 +174,9 @@ export async function copyFileVerified(
   expectedHash: string,
   allowCollisionSuffix = true,
 ): Promise<VerifiedWriteResult> {
-  let destination = allowCollisionSuffix ? await uniqueDestinationPath(desiredPath) : path.resolve(desiredPath);
+  let destination = allowCollisionSuffix
+    ? await uniqueDestinationPath(desiredPath)
+    : path.resolve(desiredPath);
 
   for (let attempt = 0; attempt < 64; attempt += 1) {
     await mkdir(path.dirname(destination), { recursive: true });
@@ -246,7 +248,9 @@ export async function ensureFile(filePath: string): Promise<Stats> {
   try {
     info = await stat(filePath);
   } catch (cause) {
-    throw new FsGuardError("SOURCE_NOT_FOUND", `Source file does not exist: ${filePath}`, { cause: String(cause) });
+    throw new FsGuardError("SOURCE_NOT_FOUND", `Source file does not exist: ${filePath}`, {
+      cause: String(cause),
+    });
   }
   if (!info.isFile()) {
     throw new FsGuardError("NOT_A_FILE", `Only regular files are supported in Phase 0: ${filePath}`);
@@ -259,7 +263,9 @@ export async function ensureDirectory(dirPath: string): Promise<Stats> {
   try {
     info = await lstat(dirPath);
   } catch (cause) {
-    throw new FsGuardError("SOURCE_NOT_FOUND", `Source directory does not exist: ${dirPath}`, { cause: String(cause) });
+    throw new FsGuardError("SOURCE_NOT_FOUND", `Source directory does not exist: ${dirPath}`, {
+      cause: String(cause),
+    });
   }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new FsGuardError("INVALID_PATH", `Source is not a regular directory: ${dirPath}`);
@@ -281,7 +287,9 @@ interface DirectoryTreeEntry {
   sha256?: string;
 }
 
-async function scanDirectoryTree(rootDir: string): Promise<{ entries: DirectoryTreeEntry[]; manifest: DirectoryManifest }> {
+async function scanDirectoryTree(
+  rootDir: string,
+): Promise<{ entries: DirectoryTreeEntry[]; manifest: DirectoryManifest }> {
   const resolved = path.resolve(rootDir);
   await ensureDirectory(resolved);
   const entries: DirectoryTreeEntry[] = [];
@@ -291,9 +299,7 @@ async function scanDirectoryTree(rootDir: string): Promise<{ entries: DirectoryT
 
   async function walk(currentDir: string): Promise<void> {
     const dirEntries = await readdir(currentDir, { withFileTypes: true });
-    dirEntries.sort((left, right) =>
-      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-    );
+    dirEntries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 
     for (const entry of dirEntries) {
       const absolutePath = path.join(currentDir, entry.name);
@@ -337,10 +343,7 @@ export async function computeDirectoryManifestDigest(dirPath: string): Promise<D
   return manifest;
 }
 
-async function copyDirectoryContents(
-  entries: DirectoryTreeEntry[],
-  destinationRoot: string,
-): Promise<void> {
+async function copyDirectoryContents(entries: DirectoryTreeEntry[], destinationRoot: string): Promise<void> {
   for (const entry of entries) {
     const targetPath = path.join(destinationRoot, ...entry.relativePath.split("/"));
     if (entry.kind === "dir") {
@@ -422,9 +425,7 @@ export async function moveDirectoryVerified(
     );
   }
 
-  let destination = allowSuffix
-    ? await uniqueDirectoryDestinationPath(desiredDir)
-    : path.resolve(desiredDir);
+  let destination = allowSuffix ? await uniqueDirectoryDestinationPath(desiredDir) : path.resolve(desiredDir);
 
   for (let attempt = 0; attempt < 64; attempt += 1) {
     await mkdir(path.dirname(destination), { recursive: true });

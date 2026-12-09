@@ -9,13 +9,15 @@
  * apply still re-checks source size/mtime through fs-guard before every move.
  */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
   categoryFromTargetDir,
+  ignoreExpectedError,
   isSafeRelativePath,
   joinUnderRoot,
+  writeFileAtomicSync,
   type ActionPlan,
   type FeedbackEvent,
   type FileProfile,
@@ -24,11 +26,7 @@ import {
 } from "@pifv/shared";
 
 import { listExistingDirs } from "./dirs.js";
-import {
-  evaluateDirectoryTarget,
-  isInsideWorkspaceDir,
-  normalizeTargetDir,
-} from "./governance.js";
+import { evaluateDirectoryTarget, isInsideWorkspaceDir, normalizeTargetDir } from "./governance.js";
 import type { PipelineRuntime } from "./runtime.js";
 
 export interface PlannedFile {
@@ -140,14 +138,11 @@ export class PlanStore {
     if (!this.persistPath) return;
     try {
       this.prune();
-      const dir = path.dirname(this.persistPath);
-      mkdirSync(dir, { recursive: true });
-      const tmp = `${this.persistPath}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
       const payload = JSON.stringify({ plans: [...this.plans.values()] });
-      writeFileSync(tmp, payload, "utf8");
-      renameSync(tmp, this.persistPath);
-    } catch {
+      writeFileAtomicSync(this.persistPath, payload);
+    } catch (persistError) {
       // Persistence is best-effort so staging still functions in restricted test envs.
+      ignoreExpectedError(persistError);
     }
   }
 
@@ -175,8 +170,9 @@ export class PlanStore {
         }
       }
       this.trimToCapacity();
-    } catch {
+    } catch (loadError) {
       // Ignore missing or unreadable cache file on cold start.
+      ignoreExpectedError(loadError);
     }
   }
 
@@ -242,9 +238,7 @@ function safeTargetName(requested: string | undefined, fallback: string): string
  * Validates and overrides a single entry inside a staged plan, recording an
  * `override` feedback event without mutating the filesystem until apply.
  */
-export async function overrideStoredPlanItem(
-  input: OverridePlanItemInput,
-): Promise<OverridePlanItemResult> {
+export async function overrideStoredPlanItem(input: OverridePlanItemInput): Promise<OverridePlanItemResult> {
   const plan = input.planStore.get(input.planId);
   if (!plan) {
     return {

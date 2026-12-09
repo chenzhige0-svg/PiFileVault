@@ -9,12 +9,7 @@ import type {
   SkippedFile,
   StoredPlan,
 } from "@pifv/api-contract";
-import {
-  buildExecuteRequest,
-  scanDirectory,
-  type PipelineRuntime,
-  type PlanStore,
-} from "@pifv/pipeline";
+import { buildExecuteRequest, scanDirectory, type PipelineRuntime, type PlanStore } from "@pifv/pipeline";
 import {
   createAdapter,
   describeEntry,
@@ -22,11 +17,10 @@ import {
   waitForStable,
   type SourceAdapter,
 } from "@pifv/watcher";
-import type { z } from "zod";
 
 import { ServerError } from "./errors.js";
 
-type CreatePlanInput = z.infer<typeof CreatePlanRequest>;
+type CreatePlanInput = CreatePlanRequest;
 
 function adapterFor(runtime: PipelineRuntime, sourceId: string): SourceAdapter | undefined {
   const source = runtime.config.sources.sources.find((entry) => entry.id === sourceId);
@@ -68,12 +62,12 @@ async function planOnePath(
         ? await waitForDirStable(resolved, {
             stabilityMs: runtime.config.agent.watcher.stabilityMs,
             pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
-            stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+            timeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
           })
         : await waitForStable(resolved, {
             stabilityMs: runtime.config.agent.watcher.stabilityMs,
             pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
-            stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+            timeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
           });
     const sourceContext = adapter
       ? await describeEntry(adapter, resolved, { mtimeMs: stable.mtimeMs, size: stable.size })
@@ -136,13 +130,13 @@ function scanHooks(runtime: PipelineRuntime): Parameters<typeof scanDirectory>[1
           ? await waitForDirStable(entry.path, {
               stabilityMs: runtime.config.agent.watcher.stabilityMs,
               pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
-              stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+              timeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
               ...(options.signal ? { signal: options.signal } : {}),
             })
           : await waitForStable(entry.path, {
               stabilityMs: runtime.config.agent.watcher.stabilityMs,
               pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
-              stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+              timeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
               ...(options.signal ? { signal: options.signal } : {}),
             });
       return { path: stable.path, size: stable.size, mtimeMs: stable.mtimeMs };

@@ -3,12 +3,7 @@ import path from "node:path";
 
 import type { LoadedConfig, RulesFile, SourcePolicy, SourceStrategy } from "@pifv/shared";
 import { FileExecutor, Ledger, initSandbox } from "@pifv/fs-guard";
-import {
-  ExtractorClient,
-  FilePipeline,
-  LearningService,
-  ReviewService,
-} from "@pifv/pipeline";
+import { ExtractorClient, FilePipeline, LearningService, ReviewService } from "@pifv/pipeline";
 import { MockRouter, type SemanticRouter } from "@pifv/pi-bridge";
 
 export interface TestEnvironment {

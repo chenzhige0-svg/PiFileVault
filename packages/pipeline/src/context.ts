@@ -129,7 +129,10 @@ function clip(value: string, max: number): string {
 }
 
 function oneLine(value: string, max = 180): string {
-  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 3)}...` : cleaned;
 }
 
@@ -310,14 +313,19 @@ export class ContextAssembler {
     const workspaceDir = this.config.agent.sandbox.workspaceDir;
     const reviewDir = this.config.agent.sandbox.reviewDir;
     const trashDir = this.config.agent.sandbox.trashDir;
-    const maxDirectoryDepth = Math.max(1, options.maxDirectoryDepth ?? this.config.agent.directoryGovernance.maxDepth);
+    const maxDirectoryDepth = Math.max(
+      1,
+      options.maxDirectoryDepth ?? this.config.agent.directoryGovernance.maxDepth,
+    );
     const maxDirectorySamples = Math.max(0, options.maxDirectorySamples ?? 3);
     const maxReviewItems = Math.max(1, Math.min(options.maxReviewItems ?? 12, 100));
     const maxCorrections = Math.max(1, Math.min(options.maxCorrections ?? 12, 20));
     const maxPreferences = Math.max(1, Math.min(options.maxPreferences ?? 8, 100));
 
     const sources = this.config.sources.sources.filter((source) => source.enabled);
-    const l1Roots = uniqueRoots(sources.filter((source) => source.kind === "l1").map((source) => source.root));
+    const l1Roots = uniqueRoots(
+      sources.filter((source) => source.kind === "l1").map((source) => source.root),
+    );
     const [directories, reviewFiles, trashFiles, inboxCounts] = await Promise.all([
       listExistingDirs(root, {
         workspaceDir,
@@ -402,9 +410,7 @@ export class ContextAssembler {
   ): PifvContextSnapshot {
     const bounded = Math.max(1, Math.min(maxCorrections, 20));
     const recentCorrections = this.ledger.recallFeedback({}, bounded);
-    const matchedCorrections = keyword
-      ? this.ledger.recallFeedback({ keyword }, bounded)
-      : [];
+    const matchedCorrections = keyword ? this.ledger.recallFeedback({ keyword }, bounded) : [];
     const seenCorrections = new Set(matchedCorrections.map((entry) => entry.id));
     const corrections = [
       ...matchedCorrections,

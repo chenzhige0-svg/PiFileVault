@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { appendPifvContext } from "../l3-context.js";
+import { appendPifvContext } from "../src/l3-context.js";
 
 describe("L3 system-prompt context", () => {
   it("appends one bounded context block to the system prompt", () => {

@@ -218,7 +218,11 @@ rules:
     });
     expect(second.promoted.map((r) => r.id)).toEqual(["proposed-resume"]);
     const loaded2 = loadRulesFile(path.join(configDir, "rules.yaml"), { sourceIds: ["wechat"] });
-    expect(loaded2.rules.map((rule) => rule.id)).toEqual(["proposed-resume", "proposed-invoice", "existing-iso"]);
+    expect(loaded2.rules.map((rule) => rule.id)).toEqual([
+      "proposed-resume",
+      "proposed-invoice",
+      "existing-iso",
+    ]);
   });
 
   it("validates Tier-1.5 archiveEntries and contentPattern matchers", async () => {

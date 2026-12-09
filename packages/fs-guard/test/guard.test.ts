@@ -5,15 +5,9 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  FsGuardError,
-  FileExecutor,
-  Ledger,
-  assertInsideRoots,
-  initSandbox,
-} from "../src/index.js";
+import { FsGuardError, FileExecutor, Ledger, assertInsideRoots, initSandbox } from "../src/index.js";
 
-async function expectGuardError(promise: () => Promise<unknown> | unknown, code: string): Promise<void> {
+async function expectGuardError(promise: () => unknown, code: string): Promise<void> {
   try {
     await promise();
     throw new Error("expected a FsGuardError");
@@ -67,10 +61,7 @@ describe("fs-guard path sandbox", () => {
   });
 
   it("refuses the user Desktop as a sandbox root", async () => {
-    await expectGuardError(
-      () => initSandbox(path.join(os.homedir(), "Desktop")),
-      "UNSAFE_SANDBOX_ROOT",
-    );
+    await expectGuardError(() => initSandbox(path.join(os.homedir(), "Desktop")), "UNSAFE_SANDBOX_ROOT");
   });
 });
 
@@ -98,7 +89,12 @@ describe("fs-guard executor", () => {
     const target = path.join(root, "Workspace", "Documents", "Text", "report.txt");
     await writeFile(source, "dry-run content", "utf8");
 
-    const result = await executor.execute({ sourcePath: source, targetPath: target, strategy: "move", dryRun: true });
+    const result = await executor.execute({
+      sourcePath: source,
+      targetPath: target,
+      strategy: "move",
+      dryRun: true,
+    });
 
     expect(result.dryRun).toBe(true);
     expect(result.record.status).toBe("planned");
@@ -281,7 +277,7 @@ describe("cache quarantine", () => {
       sourceContext: {
         software: "WeChat",
         entryClass: "cache",
-        classificationReason: "cache directory \"thumb\"",
+        classificationReason: 'cache directory "thumb"',
       },
       expectedSha256: hash,
       observationDays: 3,
@@ -318,12 +314,15 @@ describe("cache quarantine", () => {
     await mkdir(path.dirname(source), { recursive: true });
     await writeFile(source, "unchecked", "utf8");
 
+    const unconfirmedRequest: { sourcePath: string; confirmed: boolean } = {
+      sourcePath: source,
+      confirmed: false,
+    };
     await expectGuardError(
       () =>
-        executor.quarantineCacheFile({
-          sourcePath: source,
-          confirmed: false,
-        } as unknown as Parameters<FileExecutor["quarantineCacheFile"]>[0]),
+        executor.quarantineCacheFile(
+          unconfirmedRequest as Parameters<FileExecutor["quarantineCacheFile"]>[0],
+        ),
       "CACHE_OBSERVATION_CONFIRM_REQUIRED",
     );
 

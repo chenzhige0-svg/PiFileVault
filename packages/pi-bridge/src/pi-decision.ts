@@ -6,7 +6,7 @@ import { RouterError } from "./types.js";
 
 /**
  * Wire shape returned by the model. Keep this close to
- * `normalizeSubmittedPlan` in router-tools.extension.ts: the extension
+ * `normalizeSubmittedPlan` in router-tools.ts: the extension
  * validates the structured tool call, while this schema validates the
  * free-form JSON fallback.
  */
@@ -41,9 +41,7 @@ export function planFromDecision(input: RouterInput, raw: unknown): ActionPlan {
     ...(decision.targetName ? { targetName: decision.targetName } : {}),
     category: decision.category,
     confidence: decision.confidence,
-    ...(decision.isNewDir !== undefined && decision.isNewDir !== null
-      ? { isNewDir: decision.isNewDir }
-      : {}),
+    ...(decision.isNewDir !== undefined && decision.isNewDir !== null ? { isNewDir: decision.isNewDir } : {}),
     strategy: decision.strategy ?? "move",
     reasons: decision.reasons ?? ["pi sdk semantic decision"],
     tags: decision.tags ?? [],

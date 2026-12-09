@@ -4,6 +4,8 @@ import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ignoreExpectedError } from "@pifv/shared";
+
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_HELPER = path.resolve(MODULE_DIR, "../../../scripts/win-fs-helper.ps1");
 
@@ -179,7 +181,11 @@ class PersistentHelperWorker {
     return this.startPromise;
   }
 
-  async request(helperPath: string, command: string, filePath: string): Promise<WindowsHelperResult | undefined> {
+  async request(
+    helperPath: string,
+    command: string,
+    filePath: string,
+  ): Promise<WindowsHelperResult | undefined> {
     const started = await this.ensureStarted(helperPath);
     if (!started || !this.child?.stdin || this.child.stdin.destroyed) {
       return undefined;
@@ -195,8 +201,15 @@ class PersistentHelperWorker {
       }, 15_000);
 
       this.pending.set(id, { resolve, timer });
+      const stdin = this.child?.stdin;
+      if (!stdin) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        resolve({ ok: false, error: "Windows helper stdin unavailable" });
+        return;
+      }
       try {
-        this.child!.stdin!.write(`${JSON.stringify({ id, command, path: filePath })}\n`);
+        stdin.write(`${JSON.stringify({ id, command, path: filePath })}\n`);
       } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -219,13 +232,13 @@ class PersistentHelperWorker {
     if (child && child.exitCode === null) {
       try {
         child.stdin?.end();
-      } catch {
-        // ignore
+      } catch (stdinError) {
+        ignoreExpectedError(stdinError);
       }
       try {
         child.kill();
-      } catch {
-        // ignore
+      } catch (killError) {
+        ignoreExpectedError(killError);
       }
     }
   }
@@ -258,7 +271,17 @@ async function invokeHelper(command: string, filePath: string): Promise<WindowsH
   return new Promise((resolve) => {
     const child = spawn(
       powershell(),
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helperPath, command, "-Path", filePath],
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        helperPath,
+        command,
+        "-Path",
+        filePath,
+      ],
       { windowsHide: true },
     );
     let stdout = "";

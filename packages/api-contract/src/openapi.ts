@@ -2,11 +2,7 @@ import { z } from "zod";
 
 import { ApiFailureSchema, ApiSuccessSchema, PaginationSchema } from "./envelope.js";
 import { ApiErrorCodeSchema, ApiErrorDetailSchema } from "./errors.js";
-import {
-  CopilotApprovalRequestSchema,
-  CopilotStreamEventSchema,
-  ServerEventSchema,
-} from "./events.js";
+import { CopilotApprovalRequestSchema, CopilotStreamEventSchema, ServerEventSchema } from "./events.js";
 import {
   ActionPlanSchema,
   AgentConfigSchema,
@@ -104,11 +100,7 @@ function sanitizeJsonSchema(
     if (key === "$defs" || key === "definitions") {
       if (value && typeof value === "object" && !Array.isArray(value)) {
         for (const [defName, defSchema] of Object.entries(value as Record<string, unknown>)) {
-          definitions[defName] = sanitizeJsonSchema(
-            defSchema,
-            definitions,
-            defName,
-          ) as OpenApiSchemaObject;
+          definitions[defName] = sanitizeJsonSchema(defSchema, definitions, defName) as OpenApiSchemaObject;
         }
       }
       continue;
@@ -167,9 +159,7 @@ function buildParameters(
   if (route.query) {
     const schemaObj = convertZodSchema(route.query, "input", definitions);
     const properties = (schemaObj.properties ?? {}) as Record<string, OpenApiSchemaObject>;
-    const requiredSet = new Set(
-      Array.isArray(schemaObj.required) ? (schemaObj.required as string[]) : [],
-    );
+    const requiredSet = new Set(Array.isArray(schemaObj.required) ? (schemaObj.required as string[]) : []);
     for (const [name, propSchema] of Object.entries(properties)) {
       parameters.push({
         name,

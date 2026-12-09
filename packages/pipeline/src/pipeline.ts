@@ -26,16 +26,23 @@ import {
   type SourcePolicy,
   type TransactionRecord,
 } from "@pifv/shared";
-import { FsGuardError, findContainingRoot, pathExists, type ExecuteFileRequest, type FileExecutor, type Ledger } from "@pifv/fs-guard";
+import {
+  FsGuardError,
+  findContainingRoot,
+  pathExists,
+  type ExecuteFileRequest,
+  type FileExecutor,
+  type Ledger,
+} from "@pifv/fs-guard";
 import type { RouterInput, SemanticRouter } from "@pifv/pi-bridge";
 
 import { ContextAssembler } from "./context.js";
 import { listExistingDirs } from "./dirs.js";
 import {
-  ExtractorClient,
   buildBasicProfile,
   buildDirectoryProfile,
   isClearFromLightProfile,
+  type ExtractorClient,
 } from "./extractor.js";
 import { evaluateDirectoryTarget, isInsideWorkspaceDir, normalizeTargetDir } from "./governance.js";
 import type { LearningService } from "./learning.js";
@@ -180,8 +187,7 @@ function normalizeSourceContext(
     (relative.startsWith("..") || path.isAbsolute(relative)
       ? path.basename(absolute)
       : relative.replace(/\\/g, "/"));
-  const boundedRelativePath =
-    relativePath.length > 1_000 ? `${relativePath.slice(0, 997)}...` : relativePath;
+  const boundedRelativePath = relativePath.length > 1_000 ? `${relativePath.slice(0, 997)}...` : relativePath;
   const hints = [
     ...(input?.hints ?? []),
     ...(lifecycle && !input?.lifecycle ? [`lifecycle:${lifecycle.state}`] : []),
@@ -273,7 +279,8 @@ export function isTransientTaskError(error: unknown): boolean {
     return false;
   }
   const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
-  const code = typeof error === "object" && error !== null ? String((error as { code?: unknown }).code ?? "") : "";
+  const rawCode = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  const code = typeof rawCode === "string" || typeof rawCode === "number" ? String(rawCode) : "";
   return TRANSIENT_ERROR_RE.test(`${code} ${message}`);
 }
 
@@ -381,10 +388,7 @@ export class FilePipeline {
         const sourceRoots = reloaded.sources.sources
           .filter((source) => source.enabled || source.kind === "l2")
           .map((source) => source.root);
-        this.executor.setAllowedSourceRoots([
-          ...this.config.agent.sandbox.allowedRoots,
-          ...sourceRoots,
-        ]);
+        this.executor.setAllowedSourceRoots([...this.config.agent.sandbox.allowedRoots, ...sourceRoots]);
         appliedSources = true;
       } catch (cause) {
         error = `sources.yaml reload failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -449,9 +453,7 @@ export class FilePipeline {
           this.config.taxonomy = this.taxonomy;
           appliedTaxonomy = true;
         } catch (cause) {
-          const msg = `taxonomy.md reload failed: ${
-            cause instanceof Error ? cause.message : String(cause)
-          }`;
+          const msg = `taxonomy.md reload failed: ${cause instanceof Error ? cause.message : String(cause)}`;
           error = error ? `${error}; ${msg}` : msg;
         }
       }
@@ -513,7 +515,13 @@ export class FilePipeline {
 
   /** Consumes due `task_queue` retries scheduled with exponential backoff. */
   async retryDueTasks(
-    options: { now?: number; limit?: number; maxAttempts?: number; dryRun?: boolean; signal?: AbortSignal } = {},
+    options: {
+      now?: number;
+      limit?: number;
+      maxAttempts?: number;
+      dryRun?: boolean;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<RetryTaskOutcome[]> {
     await this.reloadConfig();
     const dryRun = options.dryRun ?? this.config.agent.dryRun;
@@ -616,8 +624,7 @@ export class FilePipeline {
 
     // Tier 0: ignored noise and in-progress downloads.
     if (
-      (entryType === "file" &&
-        isTemporaryFileName(name, this.config.agent.watcher.ignoreExtensions)) ||
+      (entryType === "file" && isTemporaryFileName(name, this.config.agent.watcher.ignoreExtensions)) ||
       isJunkFileName(name)
     ) {
       return {
@@ -650,10 +657,7 @@ export class FilePipeline {
     }
 
     const extension = entryType === "directory" ? "" : path.extname(name).toLowerCase();
-    if (
-      entryType === "file" &&
-      policy.ignoreExtensions.some((entry) => entry.toLowerCase() === extension)
-    ) {
+    if (entryType === "file" && policy.ignoreExtensions.some((entry) => entry.toLowerCase() === extension)) {
       return {
         status: "skipped",
         tier: 0,
@@ -688,11 +692,8 @@ export class FilePipeline {
         : undefined;
 
     let basic =
-      entryType === "directory"
-        ? await buildDirectoryProfile(filePath)
-        : await buildBasicProfile(filePath);
-    const sourceMtimeMs =
-      typeof basic.metadata.mtimeMs === "number" ? basic.metadata.mtimeMs : undefined;
+      entryType === "directory" ? await buildDirectoryProfile(filePath) : await buildBasicProfile(filePath);
+    const sourceMtimeMs = typeof basic.metadata.mtimeMs === "number" ? basic.metadata.mtimeMs : undefined;
     const sourceContext = normalizeSourceContext(policy, filePath, options.sourceContext, sourceMtimeMs);
     basic = {
       ...basic,
@@ -831,13 +832,19 @@ export class FilePipeline {
           warnings: [...new Set([...extracted.warnings, ...basic.warnings])],
           metadata: {
             ...extracted.metadata,
-            ...(companionPaths?.length ? { companionPaths: companionPaths.map((p) => path.basename(p)) } : {}),
+            ...(companionPaths?.length
+              ? { companionPaths: companionPaths.map((p) => path.basename(p)) }
+              : {}),
             ...(basicSniff ? { contentSniff: basicSniff } : {}),
           },
         };
       } catch (error) {
         if (options.signal?.aborted || isTransientTaskError(error)) throw error;
-        plan = this.reviewPlan(filePath, policy, `Extractor failed: ${error instanceof Error ? error.message : String(error)}`);
+        plan = this.reviewPlan(
+          filePath,
+          policy,
+          `Extractor failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
         return this.finalize(plan, profile, basic, policy, dryRun, options, 2, [], Date.now() - startedAt);
       }
     }
@@ -905,10 +912,9 @@ export class FilePipeline {
     const routerAttempts =
       options.sourceId && !dryRun ? (this.ledger.getTask(filePath, policy.id)?.attempts ?? 0) : 0;
     try {
-      plan = await this.router.classify(
-        routerInput,
-        { ...(options.signal ? { signal: options.signal } : {}) },
-      );
+      plan = await this.router.classify(routerInput, {
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
     } catch (error) {
       // Transient failures with an active task_queue entry retry via exponential
       // backoff; once retry budget is exhausted (or without task_queue), park in _Review.
@@ -918,10 +924,24 @@ export class FilePipeline {
       ) {
         throw error;
       }
-      plan = this.reviewPlan(filePath, policy, `Semantic router failed: ${error instanceof Error ? error.message : String(error)}`);
+      plan = this.reviewPlan(
+        filePath,
+        policy,
+        `Semantic router failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
 
-    return this.finalize(plan, profile, basic, policy, dryRun, options, 2, directoryMap, Date.now() - startedAt);
+    return this.finalize(
+      plan,
+      profile,
+      basic,
+      policy,
+      dryRun,
+      options,
+      2,
+      directoryMap,
+      Date.now() - startedAt,
+    );
   }
 
   /**
@@ -933,9 +953,7 @@ export class FilePipeline {
     const cache = context.entryClass === "cache";
     const reasons = cache
       ? [`L2 cache entry observed in place (${context.classificationReason ?? "cache"})`]
-      : [
-          `Lifecycle keeps the file in place (${(context.lifecycle?.ageDays ?? 0).toFixed(1)} days old)`,
-        ];
+      : [`Lifecycle keeps the file in place (${(context.lifecycle?.ageDays ?? 0).toFixed(1)} days old)`];
     if (context.lifecycle?.reason) reasons.push(context.lifecycle.reason);
     return {
       sourcePath: filePath,
@@ -1022,7 +1040,8 @@ export class FilePipeline {
       const canSuggest =
         workspaceSafe && inputPlan.router !== "fallback" && targetDir.toLowerCase() !== unsortedTarget;
       let suggestedDir = canSuggest ? targetDir : undefined;
-      let review = !indexOnly && (inputPlan.review || inputPlan.confidence < this.config.agent.confidenceThreshold);
+      let review =
+        !indexOnly && (inputPlan.review || inputPlan.confidence < this.config.agent.confidenceThreshold);
       if (indexOnly) {
         if (!workspaceSafe) {
           targetDir = `${workspaceDir}/Unsorted`;
@@ -1098,8 +1117,7 @@ export class FilePipeline {
       );
       // Do not destructively apply an unconfirmed/low-confidence rename in `_Review`.
       // Keep the original filename on disk and record any proposed rename as `suggestedName`.
-      const suggestedName =
-        review && computedTargetName !== sourceName ? computedTargetName : undefined;
+      const suggestedName = review && computedTargetName !== sourceName ? computedTargetName : undefined;
       const targetName = review ? sourceName : computedTargetName;
       const targetPath = joinUnderRoot(this.config.agent.sandbox.root, `${targetDir}/${targetName}`);
 

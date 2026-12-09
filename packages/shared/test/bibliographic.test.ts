@@ -2,11 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import {
-  bibliographicDate,
-  bibliographicToSidecar,
-  readBibliographicMetadata,
-} from "@pifv/shared";
+import { bibliographicDate, bibliographicToSidecar, readBibliographicMetadata } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 describe("bibliographic metadata", () => {
@@ -47,11 +43,14 @@ describe("bibliographic metadata", () => {
       publisher: "Grand Central",
       subjects: ["productivity", "focus"],
     });
-    expect(bibliographicToSidecar(result.metadata!)).toMatchObject({
-      title: "Deep Work",
-      subject: "productivity",
-      knowledgeFormat: "frontmatter",
-    });
+    expect(result.metadata).toBeDefined();
+    if (result.metadata) {
+      expect(bibliographicToSidecar(result.metadata)).toMatchObject({
+        title: "Deep Work",
+        subject: "productivity",
+        knowledgeFormat: "frontmatter",
+      });
+    }
   });
 
   it("reads a Calibre metadata.opf beside the book file", async () => {
@@ -132,10 +131,7 @@ describe("bibliographic metadata", () => {
     );
 
     const result = await readBibliographicMetadata(file);
-    expect(result.metadata?.fields?.exportedTitles).toEqual([
-      "Attention Is All You Need",
-      "BERT",
-    ]);
+    expect(result.metadata?.fields?.exportedTitles).toEqual(["Attention Is All You Need", "BERT"]);
     expect(result.metadata?.fields?.itemCount).toBe("2");
   });
 

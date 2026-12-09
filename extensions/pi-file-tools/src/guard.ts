@@ -360,7 +360,10 @@ function collectCandidatePathTokens(expanded: string, policy: GuardPolicy): stri
   );
   const candidates = new Set<string>();
   const add = (raw: string) => {
-    const cleaned = raw.trim().replace(/^["'`]+|["'`),;]+$/g, "").replace(/^\d*>{1,2}/, "");
+    const cleaned = raw
+      .trim()
+      .replace(/^["'`]+|["'`),;]+$/g, "")
+      .replace(/^\d*>{1,2}/, "");
     if (!cleaned || cleaned.startsWith("-") || /^https?:\/\//i.test(cleaned)) return;
     if (
       cleaned.includes("/") ||
@@ -426,7 +429,7 @@ function splitCompoundSegments(command: string): string[] | undefined {
   let current = "";
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < command.length; i += 1) {
-    const ch = command[i]!;
+    const ch = command.charAt(i);
     const next = command[i + 1];
     if (quote) {
       if (ch === quote) quote = null;
@@ -599,19 +602,26 @@ function checkCommand(command: string, cwd: string, policy: GuardPolicy): GuardD
   return ALLOW;
 }
 
+function stringProp(value: unknown, key: string): string | undefined {
+  if (!value || typeof value !== "object" || !(key in value)) return undefined;
+  const candidate = (value as Record<string, unknown>)[key];
+  return typeof candidate === "string" ? candidate : undefined;
+}
+
 export function evaluateToolCall(
   toolName: string,
-  input: Record<string, unknown>,
+  input: unknown,
   context: { cwd: string },
   policy: GuardPolicy,
 ): GuardDecision {
   if (toolName === "write" || toolName === "edit") {
-    const raw = input.path ?? input.file_path ?? input.filePath;
-    if (typeof raw !== "string" || !raw.trim()) return ALLOW;
+    const raw = stringProp(input, "path") ?? stringProp(input, "file_path") ?? stringProp(input, "filePath");
+    if (!raw?.trim()) return ALLOW;
     return checkWrite(raw, context.cwd, policy);
   }
   if (toolName === "bash" || toolName === "powershell") {
-    return typeof input.command === "string" ? checkCommand(input.command, context.cwd, policy) : ALLOW;
+    const command = stringProp(input, "command");
+    return command !== undefined ? checkCommand(command, context.cwd, policy) : ALLOW;
   }
   return ALLOW;
 }

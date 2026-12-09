@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+workers/extractor/.venv/
+workers/extractor/__pycache__/
+pnpm-lock.yaml
+openapi/openapi.json
+**/*.d.ts
+.git/

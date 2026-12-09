@@ -1,0 +1,76 @@
+import { serve, type ServerType } from "@hono/node-server";
+import type { Hono } from "hono";
+
+import { createApp, type AppEnv, type CreateAppOptions } from "./app.js";
+import { createServerHost, type ServerHost, type ServerHostOptions } from "./host.js";
+
+export * from "./app.js";
+export * from "./auth.js";
+export * from "./copilot-manager.js";
+export * from "./errors.js";
+export * from "./event-bus.js";
+export * from "./host.js";
+export * from "./job-manager.js";
+export * from "./plans.js";
+export * from "./watcher-controller.js";
+
+export interface StartServerOptions extends Omit<CreateAppOptions, "host"> {
+  host?: ServerHost;
+  hostOptions?: ServerHostOptions;
+  hostname?: string;
+  port?: number;
+  allowNonLoopback?: boolean;
+}
+
+export interface RunningServer {
+  host: ServerHost;
+  app: Hono<AppEnv>;
+  server: ServerType;
+  hostname: string;
+  port: number;
+}
+
+function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+/** Bind the API to a loopback address unless the caller opts out explicitly. */
+export async function startServer(options: StartServerOptions): Promise<RunningServer> {
+  const hostname = options.hostname ?? "127.0.0.1";
+  const port = options.port ?? 4317;
+  if (!isLoopback(hostname) && !options.allowNonLoopback) {
+    throw new Error(
+      `Refusing to bind ${hostname}: pass --allow-non-loopback to expose the local API beyond loopback`,
+    );
+  }
+
+  const host =
+    options.host ??
+    (await createServerHost(
+      options.hostOptions ??
+        (() => {
+          throw new Error("startServer requires host or hostOptions.config");
+        })(),
+    ));
+
+  const app = createApp({
+    host,
+    ...(options.corsOrigins ? { corsOrigins: options.corsOrigins } : {}),
+    requireLoopbackHost: !options.allowNonLoopback,
+  });
+
+  const server = serve({
+    fetch: app.fetch,
+    hostname,
+    port,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("listening", () => resolve());
+    server.once("error", (error: unknown) => {
+      reject(error instanceof Error ? error : new Error(String(error)));
+    });
+  });
+
+  return { host, app, server, hostname, port };
+}

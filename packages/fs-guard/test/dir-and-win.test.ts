@@ -106,7 +106,10 @@ describe("fs-guard directory bundles, duplicate trashing, and Windows lock helpe
       sourceId: "l1-test",
     });
     expect(res.targetPath).toContain(path.join(root, "_Trash"));
-    expect(await readFile(res.targetPath!, "utf8")).toBe("same bytes");
+    expect(res.targetPath).toBeTruthy();
+    if (res.targetPath) {
+      expect(await readFile(res.targetPath, "utf8")).toBe("same bytes");
+    }
     await expect(stat(dup)).rejects.toThrow();
 
     const undone = await executor.undo(res.record.txId);

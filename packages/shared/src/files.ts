@@ -1,3 +1,4 @@
+import { tryOrFallbackAsync } from "./async.js";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 
@@ -29,7 +30,9 @@ const LOCK_FILE_PREFIXES = ["~$", ".~lock."];
 export function isTemporaryFileName(fileName: string, extraExtensions: readonly string[] = []): boolean {
   const lower = fileName.toLowerCase();
   if (LOCK_FILE_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
-  const extensions = new Set([...DEFAULT_TEMP_EXTENSIONS, ...extraExtensions].map((value) => value.toLowerCase()));
+  const extensions = new Set(
+    [...DEFAULT_TEMP_EXTENSIONS, ...extraExtensions].map((value) => value.toLowerCase()),
+  );
   for (const extension of extensions) {
     if (lower.endsWith(extension)) return true;
   }
@@ -63,12 +66,11 @@ export async function findWebpageCompanionDir(filePath: string): Promise<string 
   const stem = path.basename(resolved, path.extname(resolved));
   for (const suffix of ["_files", ".files"]) {
     const candidate = path.join(dir, `${stem}${suffix}`);
-    try {
+    const isDir = await tryOrFallbackAsync(async () => {
       const info = await lstat(candidate);
-      if (!info.isSymbolicLink() && info.isDirectory()) return candidate;
-    } catch {
-      // absent
-    }
+      return !info.isSymbolicLink() && info.isDirectory();
+    }, false);
+    if (isDir) return candidate;
   }
   return null;
 }
@@ -86,12 +88,11 @@ export async function findMatchingWebpageFileForCompanionDir(dirPath: string): P
   const parent = path.dirname(resolved);
   for (const ext of [".html", ".htm", ".xhtml", ".HTML", ".HTM"]) {
     const candidate = path.join(parent, `${stem}${ext}`);
-    try {
+    const isFile = await tryOrFallbackAsync(async () => {
       const info = await lstat(candidate);
-      if (!info.isSymbolicLink() && info.isFile()) return candidate;
-    } catch {
-      // absent
-    }
+      return !info.isSymbolicLink() && info.isFile();
+    }, false);
+    if (isFile) return candidate;
   }
   return null;
 }

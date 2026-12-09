@@ -578,7 +578,9 @@ export class Ledger {
 
   private setupFilesFts(): void {
     try {
-      const existing = this.connection.prepare("PRAGMA table_info(files_fts)").all() as Array<{ name?: string }>;
+      const existing = this.connection.prepare("PRAGMA table_info(files_fts)").all() as Array<{
+        name?: string;
+      }>;
       if (existing.length > 0 && !existing.some((row) => row.name === "source_context")) {
         // The FTS table is derived data; rebuilding it is cheaper and safer
         // than pretending an old schema can match the new columns.
@@ -830,7 +832,8 @@ export class Ledger {
   }
 
   findByPath(filePath: string): FileIndexRow | undefined {
-    const row = this.connection.prepare("SELECT * FROM files WHERE path = ?").get(filePath) as FileRow | undefined;
+    const row = this.connection.prepare("SELECT * FROM files WHERE path = ?").get(filePath) as
+      FileRow | undefined;
     return row ? mapFileRow(row) : undefined;
   }
 
@@ -971,10 +974,7 @@ export class Ledger {
       }
     }
     const sourceIds = [
-      ...new Set([
-        ...(options.sourceIds ?? []),
-        ...(options.sourceId ? [options.sourceId] : []),
-      ]),
+      ...new Set([...(options.sourceIds ?? []), ...(options.sourceId ? [options.sourceId] : [])]),
     ];
     if (sourceIds.length > 0) {
       clauses.push(`COALESCE(f.source_id, t.source_id) IN (${sourceIds.map(() => "?").join(", ")})`);
@@ -1100,10 +1100,7 @@ export class Ledger {
       params.push(`%${escapeSqlLike(options.category.trim().toLowerCase())}%`);
     }
     const sourceIds = [
-      ...new Set([
-        ...(options.sourceIds ?? []),
-        ...(options.sourceId ? [options.sourceId] : []),
-      ]),
+      ...new Set([...(options.sourceIds ?? []), ...(options.sourceId ? [options.sourceId] : [])]),
     ];
     if (sourceIds.length > 0) {
       clauses.push(`COALESCE(f.source_id, t.source_id) IN (${sourceIds.map(() => "?").join(", ")})`);
@@ -1406,14 +1403,15 @@ export class Ledger {
     options: { notes?: string; undoneAt?: number } = {},
   ): void {
     this.connection
-      .prepare("UPDATE transactions SET status = ?, notes = COALESCE(?, notes), undone_at = ? WHERE tx_id = ?")
+      .prepare(
+        "UPDATE transactions SET status = ?, notes = COALESCE(?, notes), undone_at = ? WHERE tx_id = ?",
+      )
       .run(status, options.notes ?? null, options.undoneAt ?? null, txId);
   }
 
   getTransaction(txId: string): TransactionRecord | undefined {
     const row = this.connection.prepare("SELECT * FROM transactions WHERE tx_id = ?").get(txId) as
-      | TransactionRow
-      | undefined;
+      TransactionRow | undefined;
     if (!row) return undefined;
     return this.hydrateTransaction(row);
   }
@@ -1510,7 +1508,11 @@ export class Ledger {
 
   markTransactionResolved(
     txId: string,
-    input: { resolution: NonNullable<TransactionRecord["resolution"]>; resolutionTxId?: string; resolvedAt?: number },
+    input: {
+      resolution: NonNullable<TransactionRecord["resolution"]>;
+      resolutionTxId?: string;
+      resolvedAt?: number;
+    },
   ): void {
     this.connection
       .prepare(
@@ -1563,9 +1565,8 @@ export class Ledger {
   }
 
   getCacheObservation(txId: string): CacheObservationRecord | undefined {
-    const row = this.connection
-      .prepare("SELECT * FROM cache_observations WHERE tx_id = ?")
-      .get(txId) as CacheObservationRow | undefined;
+    const row = this.connection.prepare("SELECT * FROM cache_observations WHERE tx_id = ?").get(txId) as
+      CacheObservationRow | undefined;
     return row ? mapCacheObservationRow(row) : undefined;
   }
 
@@ -1716,8 +1717,7 @@ export class Ledger {
     });
 
     const row = this.connection.prepare("SELECT * FROM feedback_events WHERE id = ?").get(id) as
-      | FeedbackRow
-      | undefined;
+      FeedbackRow | undefined;
     if (!row) {
       throw new FsGuardError("OP_FAILED", `Feedback ${id} disappeared after insert`);
     }
@@ -1831,11 +1831,15 @@ export class Ledger {
           .join(" ")
           .toLowerCase();
         const rowContentTokens = new Set(
-          meaningfulFileNameTokens([row.file_name, row.reason, row.summary, row.tags, row.category].filter(Boolean).join(" ")),
+          meaningfulFileNameTokens(
+            [row.file_name, row.reason, row.summary, row.tags, row.category].filter(Boolean).join(" "),
+          ),
         );
 
         if (tokens.size > 0 && semanticText) {
-          const semanticMatches = [...tokens].filter((token) => semanticText.includes(token.toLowerCase())).length;
+          const semanticMatches = [...tokens].filter((token) =>
+            semanticText.includes(token.toLowerCase()),
+          ).length;
           if (semanticMatches > 0) {
             score += Math.min(semanticMatches, 3) * 2;
             semanticOverlap += semanticMatches;
@@ -1955,9 +1959,13 @@ export class Ledger {
         .prepare("UPDATE feedback_events SET retracted_at = ? WHERE id = ?")
         .run(Date.now(), row.id);
       this.connection
-        .prepare("UPDATE preferences SET sample_count = sample_count - 1 WHERE signature = ? AND sample_count > 0")
+        .prepare(
+          "UPDATE preferences SET sample_count = sample_count - 1 WHERE signature = ? AND sample_count > 0",
+        )
         .run(signature);
-      this.connection.prepare("DELETE FROM preferences WHERE signature = ? AND sample_count <= 0").run(signature);
+      this.connection
+        .prepare("DELETE FROM preferences WHERE signature = ? AND sample_count <= 0")
+        .run(signature);
       return true;
     });
   }
@@ -1978,7 +1986,9 @@ export class Ledger {
   /** Records that a preference was evaluated at `sampleCount` so unpromotable items are skipped until new samples arrive. */
   markPreferenceEvaluated(signature: string, sampleCount: number): void {
     this.connection
-      .prepare("UPDATE preferences SET last_evaluated_count = MAX(COALESCE(last_evaluated_count, 0), ?) WHERE signature = ?")
+      .prepare(
+        "UPDATE preferences SET last_evaluated_count = MAX(COALESCE(last_evaluated_count, 0), ?) WHERE signature = ?",
+      )
       .run(sampleCount, signature);
   }
 
@@ -2002,7 +2012,9 @@ export class Ledger {
   }
 
   markPreferenceProposed(signature: string, proposedAt = Date.now()): void {
-    this.connection.prepare("UPDATE preferences SET proposed_at = ? WHERE signature = ?").run(proposedAt, signature);
+    this.connection
+      .prepare("UPDATE preferences SET proposed_at = ? WHERE signature = ?")
+      .run(proposedAt, signature);
   }
 
   listPreferences(limit = 20): PreferenceRecord[] {
@@ -2015,9 +2027,8 @@ export class Ledger {
   listPreferencesPaged(options: PagedPreferencesListOptions = {}): PagedResult<PreferenceRecord> {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const countRow = this.connection
-      .prepare("SELECT COUNT(*) AS count FROM preferences")
-      .get() as { count: number } | undefined;
+    const countRow = this.connection.prepare("SELECT COUNT(*) AS count FROM preferences").get() as
+      { count: number } | undefined;
     const rows = this.connection
       .prepare("SELECT * FROM preferences ORDER BY sample_count DESC, last_seen_at DESC LIMIT ? OFFSET ?")
       .all(limit, offset) as PreferenceRow[];
@@ -2419,7 +2430,8 @@ function mapCacheObservationRow(row: CacheObservationRow): CacheObservationRecor
   let sourceIds: string[] = [];
   try {
     const parsed = JSON.parse(row.source_ids) as unknown;
-    if (Array.isArray(parsed)) sourceIds = parsed.filter((value): value is string => typeof value === "string");
+    if (Array.isArray(parsed))
+      sourceIds = parsed.filter((value): value is string => typeof value === "string");
   } catch {
     sourceIds = row.source_ids ? [row.source_ids] : [];
   }

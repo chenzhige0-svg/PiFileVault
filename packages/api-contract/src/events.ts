@@ -13,13 +13,7 @@ export const CopilotApprovalRequestSchema = z.object({
 
 export type CopilotApprovalRequest = z.infer<typeof CopilotApprovalRequestSchema>;
 
-export const CopilotSessionStatusSchema = z.enum([
-  "idle",
-  "running",
-  "waiting_approval",
-  "aborted",
-  "error",
-]);
+export const CopilotSessionStatusSchema = z.enum(["idle", "running", "waiting_approval", "aborted", "error"]);
 
 export type CopilotSessionStatus = z.infer<typeof CopilotSessionStatusSchema>;
 

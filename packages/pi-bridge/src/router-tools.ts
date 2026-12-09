@@ -14,8 +14,10 @@
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { wrapUntrustedText } from "@pifv/shared";
 import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 
 import { ROUTER_SUBMIT_TOOL } from "./router-tool-names.js";
 import { scopedRouterContext, type RouterToolContext } from "./router-roots.js";
@@ -26,27 +28,95 @@ const MAX_DIR_ENTRIES = 200;
 const MAX_ZIP_ENTRY_BYTES = 512 * 1024;
 
 const TEXT_EXTENSIONS = new Set([
-  ".txt", ".md", ".markdown", ".rst", ".log", ".org", ".csv", ".tsv",
-  ".json", ".jsonl", ".yaml", ".yml", ".xml", ".html", ".htm", ".css",
-  ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rs", ".go",
-  ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php",
-  ".sh", ".ps1", ".bat", ".cmd", ".sql", ".toml", ".ini", ".cfg",
-  ".conf", ".env", ".gitignore", ".dockerfile", ".gradle", ".srt", ".vtt",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".rst",
+  ".log",
+  ".org",
+  ".csv",
+  ".tsv",
+  ".json",
+  ".jsonl",
+  ".yaml",
+  ".yml",
+  ".xml",
+  ".html",
+  ".htm",
+  ".css",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".jsx",
+  ".py",
+  ".rs",
+  ".go",
+  ".java",
+  ".kt",
+  ".c",
+  ".cpp",
+  ".h",
+  ".hpp",
+  ".cs",
+  ".rb",
+  ".php",
+  ".sh",
+  ".ps1",
+  ".bat",
+  ".cmd",
+  ".sql",
+  ".toml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".env",
+  ".gitignore",
+  ".dockerfile",
+  ".gradle",
+  ".srt",
+  ".vtt",
 ]);
 
 const ZIP_EXTENSIONS = new Set([".zip", ".jar", ".xpi", ".epub"]);
 const PDF_EXTENSIONS = new Set([".pdf"]);
 const OFFICE_EXTENSIONS = new Set([".docx", ".xlsx", ".xlsm", ".pptx", ".odt", ".ods", ".odp"]);
 const ARCHIVE_PROBE_EXTENSIONS = new Set([".zip", ".jar", ".xpi", ".epub", ".7z", ".rar"]);
-const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic"]);
+const IMAGE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".heic",
+]);
 const MEDIA_EXTENSIONS = new Set([
-  ".mp3", ".wav", ".flac", ".aac", ".ogg", ".opus", ".m4a", ".wma", ".aiff",
-  ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".flv", ".wmv", ".ts",
+  ".mp3",
+  ".wav",
+  ".flac",
+  ".aac",
+  ".ogg",
+  ".opus",
+  ".m4a",
+  ".wma",
+  ".aiff",
+  ".mp4",
+  ".m4v",
+  ".mov",
+  ".mkv",
+  ".webm",
+  ".avi",
+  ".flv",
+  ".wmv",
+  ".ts",
 ]);
 
 export type ToolContentBlock =
-  | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string };
+  { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 export interface ToolResult {
   content: ToolContentBlock[];
@@ -75,7 +145,10 @@ function normalize(value: string): string {
 
 function insideRoot(root: string, target: string): boolean {
   const relative = path.relative(normalize(root), normalize(target));
-  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
 }
 
 function samePath(left: string, right: string): boolean {
@@ -203,7 +276,8 @@ export async function listDirectory(input: string, maxDepth = 1): Promise<string
   async function walk(directory: string, depth: number, prefix: string): Promise<void> {
     const entries = await readdir(directory, { withFileTypes: true });
     entries.sort(
-      (left, right) => Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name),
+      (left, right) =>
+        Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name),
     );
     for (const entry of entries) {
       if (count >= MAX_DIR_ENTRIES) {
@@ -249,9 +323,10 @@ export async function readTextFile(input: string, startLine = 1, maxLines = 200)
     if (!looksTextual(extension, sample)) {
       throw new Error(`Binary file refused: ${path.basename(real)}`);
     }
-    const decoded = sample.length >= 2 && sample[0] === 0xff && sample[1] === 0xfe
-      ? sample.subarray(2).toString("utf16le")
-      : sample.toString("utf8");
+    const decoded =
+      sample.length >= 2 && sample[0] === 0xff && sample[1] === 0xfe
+        ? sample.subarray(2).toString("utf16le")
+        : sample.toString("utf8");
     const lines = decoded.replace(/\r\n/g, "\n").replace(/\0/g, "").split("\n");
     const first = Math.max(1, Math.floor(startLine));
     const limit = Math.max(1, Math.min(1_000, Math.floor(maxLines)));
@@ -343,9 +418,14 @@ export async function readZipEntry(input: string, entryName: string, maxChars = 
     const buffer = Buffer.alloc(Number(info.size));
     const { bytesRead } = await archive.read(buffer, 0, buffer.length, 0);
     const entries = listZipEntries(buffer.subarray(0, bytesRead));
-    const entry = entries.find((candidate) => candidate.name === entryName || candidate.name.endsWith(`/${entryName}`));
+    const entry = entries.find(
+      (candidate) => candidate.name === entryName || candidate.name.endsWith(`/${entryName}`),
+    );
     if (!entry) {
-      const names = entries.slice(0, 40).map((candidate) => candidate.name).join("\n");
+      const names = entries
+        .slice(0, 40)
+        .map((candidate) => candidate.name)
+        .join("\n");
       throw new Error(`Entry not found: ${entryName}\nAvailable entries:\n${names}`);
     }
     if (entry.uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
@@ -443,12 +523,21 @@ async function queryLedgerFallback(params: {
         .all(...args, limit) as Array<Record<string, unknown>>;
 
       if (rows.length === 0) return "No matching archived records found in ledger.";
+      function stringField(value: unknown): string {
+        if (typeof value === "string") return value;
+        if (typeof value === "number" || typeof value === "boolean") return String(value);
+        return "";
+      }
+
       return rows
         .map((row) => {
-          const name = String(row.original_name ?? path.basename(String(row.path ?? "")));
-          const target = String(row.target_dir ?? row.path ?? "");
-          const category = row.category ? ` category=${String(row.category)}` : "";
-          const summary = row.summary ? ` summary=${String(row.summary).slice(0, 120)}` : "";
+          const filePath = stringField(row.path);
+          const name = stringField(row.original_name) || path.basename(filePath);
+          const target = stringField(row.target_dir) || filePath;
+          const catText = stringField(row.category);
+          const summaryText = stringField(row.summary);
+          const category = catText ? ` category=${catText}` : "";
+          const summary = summaryText ? ` summary=${summaryText.slice(0, 120)}` : "";
           return `- ${name} -> ${target}${category}${summary}`;
         })
         .join("\n");
@@ -664,8 +753,21 @@ export interface PiToolDefinition<TParams extends TSchema = TSchema> {
   execute: (toolCallId: string, params: Static<TParams>) => Promise<ToolResult>;
 }
 
-interface PiToolApi {
-  registerTool<TParams extends TSchema>(definition: PiToolDefinition<TParams>): void;
+export type PiToolApi = Pick<ExtensionAPI, "registerTool">;
+
+function buildRouterTool<TParams extends TSchema>(definition: PiToolDefinition<TParams>): ToolDefinition {
+  return {
+    name: definition.name,
+    label: definition.label,
+    description: definition.description,
+    ...(definition.promptSnippet ? { promptSnippet: definition.promptSnippet } : {}),
+    ...(definition.promptGuidelines ? { promptGuidelines: definition.promptGuidelines } : {}),
+    parameters: definition.parameters,
+    execute(toolCallId, params) {
+      const parsed: Static<TParams> = Value.Parse(definition.parameters, params);
+      return definition.execute(toolCallId, parsed);
+    },
+  };
 }
 
 export function normalizeSubmittedPlan(params: SubmitPlanParameters): SubmitPlanParameters {
@@ -696,14 +798,18 @@ export function normalizeSubmittedPlan(params: SubmitPlanParameters): SubmitPlan
 
 const ListDirSchema = Type.Object({
   path: Type.String({ description: "Absolute directory path inside the sandbox" }),
-  maxDepth: Type.Optional(Type.Number({ minimum: 0, maximum: 3, description: "Recursion depth, defaults to 1" })),
+  maxDepth: Type.Optional(
+    Type.Number({ minimum: 0, maximum: 3, description: "Recursion depth, defaults to 1" }),
+  ),
 });
 type ListDirArgs = Static<typeof ListDirSchema>;
 
 const ReadTextSchema = Type.Object({
   path: Type.String({ description: "Absolute file path inside the sandbox" }),
   startLine: Type.Optional(Type.Number({ minimum: 1, description: "1-based first line" })),
-  maxLines: Type.Optional(Type.Number({ minimum: 1, maximum: 1000, description: "Line count, defaults to 200" })),
+  maxLines: Type.Optional(
+    Type.Number({ minimum: 1, maximum: 1000, description: "Line count, defaults to 200" }),
+  ),
 });
 type ReadTextArgs = Static<typeof ReadTextSchema>;
 
@@ -715,25 +821,33 @@ const ReadArchiveSchema = Type.Object({
 type ReadArchiveArgs = Static<typeof ReadArchiveSchema>;
 
 const SearchLedgerSchema = Type.Object({
-  query: Type.Optional(Type.String({ description: "Keyword/filename/vendor token to match in archived ledger records" })),
+  query: Type.Optional(
+    Type.String({ description: "Keyword/filename/vendor token to match in archived ledger records" }),
+  ),
   extension: Type.Optional(Type.String({ description: "Optional extension filter, e.g. .pdf" })),
   category: Type.Optional(Type.String({ description: "Optional category substring, e.g. Finance" })),
-  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 25, description: "Max rows to return (default 10)" })),
+  limit: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: 25, description: "Max rows to return (default 10)" }),
+  ),
 });
 type SearchLedgerArgs = Static<typeof SearchLedgerSchema>;
 
 const ProbeFileSchema = Type.Object({
   path: Type.String({ description: "Absolute path to the file being classified" }),
-  kind: Type.Optional(Type.Union([
-    Type.Literal("pdf"),
-    Type.Literal("office"),
-    Type.Literal("archive"),
-    Type.Literal("image"),
-    Type.Literal("media"),
-  ])),
+  kind: Type.Optional(
+    Type.Union([
+      Type.Literal("pdf"),
+      Type.Literal("office"),
+      Type.Literal("archive"),
+      Type.Literal("image"),
+      Type.Literal("media"),
+    ]),
+  ),
   startPage: Type.Optional(Type.Integer({ minimum: 1, description: "1-based start PDF page" })),
   endPage: Type.Optional(Type.Integer({ minimum: 1, description: "1-based end PDF page" })),
-  renderPage: Type.Optional(Type.Integer({ minimum: 1, description: "Render 1-based PDF page as image thumbnail" })),
+  renderPage: Type.Optional(
+    Type.Integer({ minimum: 1, description: "Render 1-based PDF page as image thumbnail" }),
+  ),
   sheetName: Type.Optional(Type.String({ description: "Specific Excel sheet name" })),
   slideStart: Type.Optional(Type.Integer({ minimum: 1, description: "1-based start PPTX slide" })),
   slideEnd: Type.Optional(Type.Integer({ minimum: 1, description: "1-based end PPTX slide" })),
@@ -764,9 +878,12 @@ const SubmitPlanSchema = Type.Object({
     Type.Boolean({ description: "True only when targetDir does not exist and you propose creating it" }),
   ),
   strategy: Type.Optional(
-    Type.Union([Type.Literal("move"), Type.Literal("copy"), Type.Literal("hardlink"), Type.Literal("index-only")], {
-      description: "Advisory; the pipeline enforces the source policy",
-    }),
+    Type.Union(
+      [Type.Literal("move"), Type.Literal("copy"), Type.Literal("hardlink"), Type.Literal("index-only")],
+      {
+        description: "Advisory; the pipeline enforces the source policy",
+      },
+    ),
   ),
   reasons: Type.Optional(Type.Array(Type.String({ maxLength: 500 }), { maxItems: 12 })),
   tags: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 20 })),
@@ -782,14 +899,11 @@ export interface RouterToolFactoryHooks {
  * Shared router tool definitions used by both the standalone RPC extension and
  * the in-process SDK session factory.
  */
-export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDefinition<TSchema>[] {
-  const run = hooks.runScoped ?? ((operation: () => Promise<any>) => operation());
-  const defineTool = <TParams extends TSchema>(
-    definition: PiToolDefinition<TParams>,
-  ): PiToolDefinition<TSchema> => definition as unknown as PiToolDefinition<TSchema>;
+export function createRouterTools(hooks: RouterToolFactoryHooks = {}): ToolDefinition[] {
+  const run: <T>(operation: () => Promise<T>) => Promise<T> = hooks.runScoped ?? ((operation) => operation());
 
   return [
-    defineTool({
+    buildRouterTool({
       name: "pifv_list_dir",
       label: "List sandbox directory",
       description:
@@ -803,7 +917,7 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDef
         return text(await run(() => listDirectory(params.path, params.maxDepth ?? 1)));
       },
     }),
-    defineTool({
+    buildRouterTool({
       name: "pifv_read_text",
       label: "Read sandbox text file",
       description:
@@ -814,10 +928,12 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDef
       ],
       parameters: ReadTextSchema,
       async execute(_toolCallId, params: ReadTextArgs) {
-        return text(await run(() => readTextFile(params.path, params.startLine ?? 1, params.maxLines ?? 200)));
+        return text(
+          await run(() => readTextFile(params.path, params.startLine ?? 1, params.maxLines ?? 200)),
+        );
       },
     }),
-    defineTool({
+    buildRouterTool({
       name: "pifv_read_archive_entry",
       label: "Inspect a ZIP archive",
       description:
@@ -838,7 +954,7 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDef
         );
       },
     }),
-    defineTool({
+    buildRouterTool({
       name: "pifv_search_ledger",
       label: "Search historical ledger archives",
       description:
@@ -852,7 +968,7 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDef
         return text(await run(() => searchLedgerRecords(params)));
       },
     }),
-    defineTool({
+    buildRouterTool({
       name: "pifv_probe_file",
       label: "Deep-probe PDF/Office/archive/image",
       description:
@@ -867,7 +983,7 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDef
         return text(result.text, result.images);
       },
     }),
-    defineTool({
+    buildRouterTool({
       name: ROUTER_SUBMIT_TOOL,
       label: "Submit routing plan",
       description:
@@ -879,13 +995,13 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): PiToolDef
         "targetDir must be a forward-slash relative path under Workspace/ (or _Review when truly unsure).",
       ],
       parameters: SubmitPlanSchema,
-      async execute(_toolCallId, params: SubmitPlanArgs) {
+      execute(_toolCallId, params: SubmitPlanArgs) {
         const plan = normalizeSubmittedPlan(params);
         hooks.onSubmitPlan?.(plan);
-        return {
+        return Promise.resolve({
           content: [{ type: "text", text: JSON.stringify(plan) }],
           details: { submitted: true },
-        };
+        });
       },
     }),
   ];

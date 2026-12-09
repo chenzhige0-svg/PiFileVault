@@ -78,8 +78,7 @@ export interface BatchClassifyOptions extends ClassifyOptions {
 }
 
 export type BatchClassifyResult =
-  | { index: number; status: "ok"; plan: ActionPlan }
-  | { index: number; status: "error"; error: string };
+  { index: number; status: "ok"; plan: ActionPlan } | { index: number; status: "error"; error: string };
 
 export interface RouterTokenUsage {
   input: number;

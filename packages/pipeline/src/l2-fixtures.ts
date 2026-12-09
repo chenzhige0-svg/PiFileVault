@@ -1,6 +1,6 @@
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { writeSandboxFixtureTree } from "@pifv/fs-guard";
 import { isInsideRoot, isSafeRelativePath } from "@pifv/shared";
 
 const DAY_MS = 86_400_000;
@@ -152,30 +152,30 @@ export async function createL2Fixtures(options: CreateL2FixturesOptions): Promis
     throw new Error(`Fixture target escaped the sandbox _Fixtures directory: ${root}`);
   }
 
-  if (options.force) {
-    await rm(root, { recursive: true, force: true });
-  }
-  await mkdir(root, { recursive: true });
-
   const now = options.now ?? Date.now();
-  const files: string[] = [];
+  const specs = FIXTURE_FILES.map((fixture, index) => ({
+    relativePath: fixture.relativePath,
+    content: fixture.content(index),
+    mtimeMs: now - fixture.ageDays * DAY_MS,
+    ageDays: fixture.ageDays,
+  }));
+  const files = await writeSandboxFixtureTree({
+    sandboxRoot,
+    fixturesRoot,
+    root,
+    ...(options.force ? { force: true } : {}),
+    files: specs.map(({ relativePath, content, mtimeMs }) => ({ relativePath, content, mtimeMs })),
+  });
   const hotFiles: string[] = [];
   const coldFiles: string[] = [];
   const protectedFiles: string[] = [];
 
-  for (const [index, fixture] of FIXTURE_FILES.entries()) {
-    const filePath = path.join(root, fixture.relativePath.replace(/\\/g, "/"));
-    if (!isInsideRoot(root, filePath)) {
-      throw new Error(`Fixture path escaped its root: ${fixture.relativePath}`);
-    }
-    await mkdir(path.dirname(filePath), { recursive: true });
-    await writeFile(filePath, fixture.content(index), "utf8");
-    const mtime = new Date(now - fixture.ageDays * DAY_MS);
-    await utimes(filePath, mtime, mtime);
-    files.push(filePath);
-    if (fixture.ageDays <= 7) hotFiles.push(filePath);
-    if (fixture.ageDays >= 30) coldFiles.push(filePath);
-    if (/config[\\/]|\.db$/i.test(fixture.relativePath)) protectedFiles.push(filePath);
+  for (const [index, spec] of specs.entries()) {
+    const filePath = files[index];
+    if (!filePath) continue;
+    if (spec.ageDays <= 7) hotFiles.push(filePath);
+    if (spec.ageDays >= 30) coldFiles.push(filePath);
+    if (/config[\\/]|\.db$/i.test(spec.relativePath)) protectedFiles.push(filePath);
   }
 
   return {

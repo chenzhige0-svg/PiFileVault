@@ -20,6 +20,7 @@ import {
 } from "@pifv/shared";
 import { FsGuardError, Ledger, closeWindowsHelper, initSandbox, testFileLocked } from "@pifv/fs-guard";
 import type { RouterStats } from "@pifv/pi-bridge";
+import { createServerHost, startServer } from "@pifv/server";
 import {
   createL2Fixtures,
   createRuntime,
@@ -56,7 +57,7 @@ interface GlobalOptions {
 }
 
 function asGlobal(command: Command): GlobalOptions {
-  return command.optsWithGlobals() as GlobalOptions;
+  return command.optsWithGlobals<GlobalOptions>();
 }
 
 function routerMode(value: string | undefined, config: LoadedConfig): RouterMode {
@@ -104,7 +105,9 @@ function formatCacheAudit(report: CacheAuditReport, includeEntries: boolean): vo
     `Safety: kept=${summary.keptFiles} protected=${summary.protectedFiles} locked=${summary.lockedFiles} temporary=${summary.temporaryFiles}`,
   );
   if (summary.bloatedSources > 0 || summary.bloatedSubtypes > 0) {
-    console.log(`Bloat: ${summary.bloatedSources} source(s), ${summary.bloatedSubtypes} subtype(s) over threshold`);
+    console.log(
+      `Bloat: ${summary.bloatedSources} source(s), ${summary.bloatedSubtypes} subtype(s) over threshold`,
+    );
   }
   if (report.software.length > 0) {
     console.log("Software rollups:");
@@ -116,7 +119,8 @@ function formatCacheAudit(report: CacheAuditReport, includeEntries: boolean): vo
   }
   for (const source of report.sources) {
     const state = source.enabled ? "on" : "off";
-    const suffix = source.status === "ok" ? "" : `  [${source.status}${source.error ? `: ${source.error}` : ""}]`;
+    const suffix =
+      source.status === "ok" ? "" : `  [${source.status}${source.error ? `: ${source.error}` : ""}]`;
     console.log(
       `\n${source.sourceId} (${source.software}, ${source.adapter}, ${source.strategy}, ${state})${suffix}`,
     );
@@ -172,7 +176,8 @@ function formatCacheStage(result: CacheStageResult): void {
   if (!result.txId && !result.dryRun) {
     console.log("No safe cold candidates matched; nothing was staged.");
   }
-  if (result.dryRun) console.log("Nothing was changed. Re-run without --dry-run to stage the observation window.");
+  if (result.dryRun)
+    console.log("Nothing was changed. Re-run without --dry-run to stage the observation window.");
 }
 
 function formatCacheStatus(status: CacheStatusReport): void {
@@ -273,7 +278,9 @@ function printRouterStats(stats: RouterStats | undefined): void {
   );
 }
 
-function printPromoted(promoted: Array<{ ruleId: string; file: string; targetDir: string; sampleCount: number }>): void {
+function printPromoted(
+  promoted: Array<{ ruleId: string; file: string; targetDir: string; sampleCount: number }>,
+): void {
   for (const proposal of promoted) {
     console.log(
       `  proposed rule ${proposal.ruleId}: ${proposal.targetDir} (${proposal.sampleCount} correction(s)) -> ${proposal.file}`,
@@ -336,7 +343,9 @@ function printRuleReplay(report: RuleReplayReport): void {
 }
 
 function printSkillValidation(result: SkillValidationResult): void {
-  console.log(`${result.valid ? "VALID" : "INVALID"} ${result.skillDir} (${result.filesChecked} file(s) scanned)`);
+  console.log(
+    `${result.valid ? "VALID" : "INVALID"} ${result.skillDir} (${result.filesChecked} file(s) scanned)`,
+  );
   if (result.name) console.log(`name: ${result.name}`);
   for (const issue of result.issues) {
     const location = issue.file ? ` ${issue.file}${issue.line ? `:${issue.line}` : ""}` : "";
@@ -430,14 +439,10 @@ program
         dryRun: local.dryRun || config.agent.dryRun,
       });
       const stats = runtime.router.stats?.();
-      output(
-        stats ? { ...result, routerStats: stats } : result,
-        options.json ?? false,
-        () => {
-          printPipelineResult(result);
-          printRouterStats(stats);
-        },
-      );
+      output(stats ? { ...result, routerStats: stats } : result, options.json ?? false, () => {
+        printPipelineResult(result);
+        printRouterStats(stats);
+      });
     } finally {
       await runtime.close();
     }
@@ -469,9 +474,7 @@ program
         if (handle && (event.sourcesChanged || event.agentChanged)) {
           void handle
             .updateSources(
-              runtime.pipeline
-                .currentSources()
-                .map((source) => ({ source, adapter: createAdapter(source) })),
+              runtime.pipeline.currentSources().map((source) => ({ source, adapter: createAdapter(source) })),
             )
             .then(({ added, removed }) => {
               for (const root of added) console.log(`[reload] + watching source ${root}`);
@@ -529,11 +532,9 @@ program
     });
 
     const paths = sandboxPaths(config.agent);
-    await runtime.reconciler
-      .reconcile({ dryRun: local.dryRun || config.agent.dryRun })
-      .catch((error) => {
-        console.error(`[reconcile] ${describeError(error)}`);
-      });
+    await runtime.reconciler.reconcile({ dryRun: local.dryRun || config.agent.dryRun }).catch((error) => {
+      console.error(`[reconcile] ${describeError(error)}`);
+    });
     const vaultActivityWatcher = await startActivityWatcher({
       roots: [paths.workspace, paths.review],
       debounceMs: 600,
@@ -543,9 +544,7 @@ program
           sourcePaths: changedPaths,
         });
         for (const change of rep.changes) {
-          console.log(
-            `[reconcile] ${change.kind}: ${change.from}${change.to ? ` -> ${change.to}` : ""}`,
-          );
+          console.log(`[reconcile] ${change.kind}: ${change.from}${change.to ? ` -> ${change.to}` : ""}`);
         }
         printPromoted(rep.promoted);
       },
@@ -588,7 +587,9 @@ program
       void runRetrySweep();
     }, 500).unref();
 
-    console.log(`Watching ${handle.watchedRoots.length} source(s) with router=${options.router ?? config.agent.router.mode}:`);
+    console.log(
+      `Watching ${handle.watchedRoots.length} source(s) with router=${options.router ?? config.agent.router.mode}:`,
+    );
     for (const root of handle.watchedRoots) console.log(`  - ${root}`);
     console.log("Press Ctrl+C to stop.");
 
@@ -616,10 +617,14 @@ program
 
 program
   .command("scan <dir>")
-  .description("recursively process existing files in a source directory (for downloads that predate the watcher)")
+  .description(
+    "recursively process existing files in a source directory (for downloads that predate the watcher)",
+  )
   .option("--dry-run", "plan only; no filesystem changes and no ledger writes", false)
-  .option("--concurrency <n>", "files processed in parallel (1-8; defaults to watcher.concurrency)", (value: string) =>
-    Number.parseInt(value, 10),
+  .option(
+    "--concurrency <n>",
+    "files processed in parallel (1-8; defaults to watcher.concurrency)",
+    (value: string) => Number.parseInt(value, 10),
   )
   .option("--max-files <n>", "stop after this many files (default 50000)", (value: string) =>
     Number.parseInt(value, 10),
@@ -683,9 +688,13 @@ program
             console.log(
               `Scanning ${summary.total} entry(s) (${summary.filesCount} file(s), ${summary.directoriesCount} folder(s)) up to ${summary.remainingDepth} level(s) below ${summary.dir}`,
             );
-            console.log(`  source: ${summary.source.id} (${adapter.id})  concurrency: ${summary.concurrency}`);
+            console.log(
+              `  source: ${summary.source.id} (${adapter.id})  concurrency: ${summary.concurrency}`,
+            );
             if (summary.truncated) {
-              console.log(`  ! stopped at --max-files ${summary.maxFiles}; rerun with a higher limit if needed`);
+              console.log(
+                `  ! stopped at --max-files ${summary.maxFiles}; rerun with a higher limit if needed`,
+              );
             }
             if (summary.skippedSymlinks > 0) {
               console.log(`  ! skipped ${summary.skippedSymlinks} symlink(s); links are never followed`);
@@ -726,9 +735,7 @@ program
     },
   );
 
-const sources = program
-  .command("sources")
-  .description("inspect configured L1/L2 sources");
+const sources = program.command("sources").description("inspect configured L1/L2 sources");
 
 sources
   .command("list")
@@ -765,23 +772,19 @@ sources
       }),
     );
     const enabled = items.filter((item) => item.enabled).length;
-    output(
-      { count: items.length, enabled, sources: items },
-      options.json ?? false,
-      () => {
-        console.log(`Sources: ${items.length} configured, ${enabled} enabled`);
-        for (const item of items) {
+    output({ count: items.length, enabled, sources: items }, options.json ?? false, () => {
+      console.log(`Sources: ${items.length} configured, ${enabled} enabled`);
+      for (const item of items) {
+        console.log(
+          `  [${item.enabled ? "on" : "off"}] ${item.id}  ${item.kind}/${item.adapter}  role=${item.role}  ${item.strategy}  depth=${item.maxDepth}  ${item.root}  (${item.rootStatus})`,
+        );
+        if (item.kind === "l2") {
           console.log(
-            `  [${item.enabled ? "on" : "off"}] ${item.id}  ${item.kind}/${item.adapter}  role=${item.role}  ${item.strategy}  depth=${item.maxDepth}  ${item.root}  (${item.rootStatus})`,
+            `       software=${item.software}  cache-audit=yes${item.enabled ? "" : "  (explicit --source still works)"}`,
           );
-          if (item.kind === "l2") {
-            console.log(
-              `       software=${item.software}  cache-audit=yes${item.enabled ? "" : "  (explicit --source still works)"}`,
-            );
-          }
         }
-      },
-    );
+      }
+    });
   });
 
 sources
@@ -871,9 +874,18 @@ cache
   .option("--source <id>", "audit one configured L2 source (repeatable; may be disabled)", collectOption, [])
   .option("--subtype <name>", "limit manifest candidates to one subtype (repeatable)", collectOption, [])
   .option("--include-entries", "include per-file entries in the JSON output", false)
-  .option("--max-manifest <n>", "manifest entries returned (default 100)", (value: string) => Number.parseInt(value, 10), 100)
-  .option("--threshold-bytes <n>", "override the bloat threshold for this audit", (value: string) => Number.parseInt(value, 10))
-  .option("--scan-limit <n>", "override the maximum files scanned", (value: string) => Number.parseInt(value, 10))
+  .option(
+    "--max-manifest <n>",
+    "manifest entries returned (default 100)",
+    (value: string) => Number.parseInt(value, 10),
+    100,
+  )
+  .option("--threshold-bytes <n>", "override the bloat threshold for this audit", (value: string) =>
+    Number.parseInt(value, 10),
+  )
+  .option("--scan-limit <n>", "override the maximum files scanned", (value: string) =>
+    Number.parseInt(value, 10),
+  )
   .action(
     async (
       local: {
@@ -912,9 +924,15 @@ cache
   .option("--dry-run", "show the candidate list without touching files or the ledger", false)
   .option("--source <id>", "stage one configured L2 source (repeatable; may be disabled)", collectOption, [])
   .option("--subtype <name>", "limit staging to one subtype (repeatable)", collectOption, [])
-  .option("--max-files <n>", "maximum files in this observation", (value: string) => Number.parseInt(value, 10))
-  .option("--max-bytes <n>", "maximum bytes in this observation", (value: string) => Number.parseInt(value, 10))
-  .option("--threshold-bytes <n>", "override the bloat threshold used for the report", (value: string) => Number.parseInt(value, 10))
+  .option("--max-files <n>", "maximum files in this observation", (value: string) =>
+    Number.parseInt(value, 10),
+  )
+  .option("--max-bytes <n>", "maximum bytes in this observation", (value: string) =>
+    Number.parseInt(value, 10),
+  )
+  .option("--threshold-bytes <n>", "override the bloat threshold used for the report", (value: string) =>
+    Number.parseInt(value, 10),
+  )
   .action(
     async (
       local: {
@@ -967,7 +985,11 @@ cache
 cache
   .command("release <txId>")
   .description("permanently release an expired observation after explicit confirmation")
-  .option("--confirm", "confirm that the host software has been checked and the staged files may be deleted", false)
+  .option(
+    "--confirm",
+    "confirm that the host software has been checked and the staged files may be deleted",
+    false,
+  )
   .action(async (txId: string, local: { confirm: boolean }, command: Command) => {
     const options = asGlobal(command);
     const config = await loadConfig(options);
@@ -990,73 +1012,63 @@ cache
   .description("SHA-256 verify one confirmed cache file and move it into the observation trash")
   .option("--reason <text>", "why this file is being quarantined")
   .option("--dry-run", "show the destination without touching files or the ledger", false)
-  .action(
-    async (
-      file: string,
-      local: { reason?: string; dryRun: boolean },
-      command: Command,
-    ) => {
-      const options = asGlobal(command);
-      const config = await loadConfig(options);
-      const sourcePath = path.resolve(file);
-      const source = config.sources.sources
-        .filter((entry) => entry.enabled && entry.kind === "l2" && isInsideRoot(entry.root, sourcePath))
-        .sort((a, b) => path.resolve(b.root).length - path.resolve(a.root).length)[0];
-      if (!source) {
-        throw new Error(`cache quarantine only accepts a file inside an enabled L2 source: ${sourcePath}`);
-      }
-      const adapter = createAdapter(source);
-      const classification = adapter.classifyEntry(sourcePath);
-      if (classification.kind !== "cache") {
-        throw new Error(
-          `${sourcePath} is classified as ${classification.kind} (${classification.reason}); cache quarantine is only for cache entries`,
-        );
-      }
-      const info = await stat(sourcePath);
-      if (!info.isFile()) throw new Error(`Not a regular file: ${sourcePath}`);
-      const sourceContext = await describeEntry(adapter, sourcePath, {
-        mtimeMs: info.mtimeMs,
-        size: info.size,
+  .action(async (file: string, local: { reason?: string; dryRun: boolean }, command: Command) => {
+    const options = asGlobal(command);
+    const config = await loadConfig(options);
+    const sourcePath = path.resolve(file);
+    const source = config.sources.sources
+      .filter((entry) => entry.enabled && entry.kind === "l2" && isInsideRoot(entry.root, sourcePath))
+      .sort((a, b) => path.resolve(b.root).length - path.resolve(a.root).length)[0];
+    if (!source) {
+      throw new Error(`cache quarantine only accepts a file inside an enabled L2 source: ${sourcePath}`);
+    }
+    const adapter = createAdapter(source);
+    const classification = adapter.classifyEntry(sourcePath);
+    if (classification.kind !== "cache") {
+      throw new Error(
+        `${sourcePath} is classified as ${classification.kind} (${classification.reason}); cache quarantine is only for cache entries`,
+      );
+    }
+    const info = await stat(sourcePath);
+    if (!info.isFile()) throw new Error(`Not a regular file: ${sourcePath}`);
+    const sourceContext = await describeEntry(adapter, sourcePath, {
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+    });
+    const runtime = await createRuntime(config, { routerMode: "mock" });
+    try {
+      const policy = config.agent.cacheGovernance;
+      const observationDays = source.cacheGovernance?.softDeleteObservationDays ?? policy.observationDays;
+      const result = await runtime.executor.quarantineCacheFile({
+        sourcePath,
+        confirmed: true,
+        sourceId: source.id,
+        adapterId: adapter.id,
+        sourceContext,
+        reason: local.reason ?? "explicit cache quarantine",
+        observationDays,
+        observationDirName: policy.observationDir,
+        expectedSize: info.size,
+        sourceMtimeMs: info.mtimeMs,
+        dryRun: local.dryRun,
       });
-      const runtime = await createRuntime(config, { routerMode: "mock" });
-      try {
-        const policy = config.agent.cacheGovernance;
-        const observationDays =
-          source.cacheGovernance?.softDeleteObservationDays ?? policy.observationDays;
-        const result = await runtime.executor.quarantineCacheFile({
-          sourcePath,
-          confirmed: true,
-          sourceId: source.id,
-          adapterId: adapter.id,
-          sourceContext,
-          reason: local.reason ?? "explicit cache quarantine",
-          observationDays,
-          observationDirName: policy.observationDir,
-          expectedSize: info.size,
-          sourceMtimeMs: info.mtimeMs,
-          dryRun: local.dryRun,
-        });
-        output(result, options.json ?? false, () => {
-          console.log(`${result.dryRun ? "PLAN (dry-run)" : "QUARANTINED"}  ${sourcePath}`);
-          console.log(`  source: ${source.id} (${adapter.id}/${classification.reason})`);
-          console.log(`  trash:  ${result.trashPath}`);
-          console.log(`  sha256: ${result.hash}`);
-          console.log(`  transaction: ${result.record.txId}`);
-          console.log(`  restore until: ${new Date(result.releaseAfter).toISOString()}`);
-          console.log(`  undo with: pifv undo ${result.record.txId} --reason "..."`);
-        });
-      } finally {
-        await runtime.close();
-      }
-    },
-  );
+      output(result, options.json ?? false, () => {
+        console.log(`${result.dryRun ? "PLAN (dry-run)" : "QUARANTINED"}  ${sourcePath}`);
+        console.log(`  source: ${source.id} (${adapter.id}/${classification.reason})`);
+        console.log(`  trash:  ${result.trashPath}`);
+        console.log(`  sha256: ${result.hash}`);
+        console.log(`  transaction: ${result.record.txId}`);
+        console.log(`  restore until: ${new Date(result.releaseAfter).toISOString()}`);
+        console.log(`  undo with: pifv undo ${result.record.txId} --reason "..."`);
+      });
+    } finally {
+      await runtime.close();
+    }
+  });
 
-const l2 = program
-  .command("l2")
-  .description("L2 cache rehearsal and diagnostics");
+const l2 = program.command("l2").description("L2 cache rehearsal and diagnostics");
 
-l2
-  .command("init-fixtures")
+l2.command("init-fixtures")
   .description("create a safe WeChat-shaped cache fixture below <sandbox>/_Fixtures")
   .option("--target <name>", "fixture directory below _Fixtures", "wechat")
   .option("--force", "remove and recreate the fixture directory", false)
@@ -1078,7 +1090,9 @@ l2
     const auditCommand = match
       ? `pifv cache audit --source ${match.id} --include-entries`
       : "pifv cache audit --include-entries";
-    const stageCommand = match ? `pifv cache stage --source ${match.id} --dry-run` : "pifv cache stage --dry-run";
+    const stageCommand = match
+      ? `pifv cache stage --source ${match.id} --dry-run`
+      : "pifv cache stage --dry-run";
     output(
       {
         ...result,
@@ -1089,7 +1103,9 @@ l2
       options.json ?? false,
       () => {
         console.log(`Created ${result.files.length} fixture file(s) in ${result.root}`);
-        console.log(`  hot=${result.hotFiles.length} cold=${result.coldFiles.length} protected=${result.protectedFiles.length}`);
+        console.log(
+          `  hot=${result.hotFiles.length} cold=${result.coldFiles.length} protected=${result.protectedFiles.length}`,
+        );
         console.log("Nothing outside this fixture directory was touched.");
         console.log(`\nAudit the rehearsal tree:\n  ${auditCommand}`);
         console.log(`Dry-run the staged cleanup:\n  ${stageCommand}`);
@@ -1106,10 +1122,12 @@ program
   .option("--print <prompt>", "run one prompt in pi print mode instead of an interactive session")
   .option("--no-approve", "do not trust project-local .pi resources for this run")
   .option("--dev", "unlock repository source editing (sets PIFV_GUARD_STRICT=0)", false)
-  .option("--skill <path>", "extra skill file or directory (repeatable)", (value: string, previous: string[]) => [
-    ...previous,
-    value,
-  ], [])
+  .option(
+    "--skill <path>",
+    "extra skill file or directory (repeatable)",
+    (value: string, previous: string[]) => [...previous, value],
+    [],
+  )
   .option("--dry-run", "print the launch command without starting pi", false)
   .allowUnknownOption(true)
   .allowExcessArguments(true)
@@ -1166,42 +1184,39 @@ program
   .description("restore a transaction (or the most recent applied one) and record negative feedback")
   .option("--last", "undo the most recent applied transaction", false)
   .option("--reason <text>", "why the routing decision was wrong; stored with the feedback event")
-  .action(
-    async (txId: string | undefined, local: { last: boolean; reason?: string }, command: Command) => {
-      const options = asGlobal(command);
-      if (Boolean(txId) === local.last) {
-        throw new Error("Pass either a transaction id or --last, not both/neither.");
-      }
-      const config = await loadConfig(options);
-      const runtime = await createRuntime(config, { routerMode: "mock" });
-      try {
-        const result = local.last
-          ? await runtime.executor.undoLast({ ...(local.reason ? { reason: local.reason } : {}) })
-          : await runtime.executor.undo(txId as string, {
-              ...(local.reason ? { reason: local.reason } : {}),
-            });
-        const promoted = await runtime.learning.promote().catch((error: unknown) => {
-          console.error(`[learning] rule promotion failed: ${describeError(error)}`);
-          return [];
-        });
-        output({ ...result, promoted }, options.json ?? false, () => {
-          console.log(`Undone: ${result.record.txId}`);
-          for (const restored of result.restored) console.log(`  restored ${restored}`);
-          for (const trashed of result.trashed) console.log(`  moved copy to trash ${trashed}`);
-          if (!result.restored.length && !result.trashed.length) console.log("  no filesystem changes were required");
-          console.log(`  recorded ${result.feedback.length} negative feedback event(s)`);
-          if (local.reason) console.log(`  reason: ${local.reason}`);
-          printPromoted(promoted);
-        });
-      } finally {
-        await runtime.close();
-      }
-    },
-  );
+  .action(async (txId: string | undefined, local: { last: boolean; reason?: string }, command: Command) => {
+    const options = asGlobal(command);
+    if (Boolean(txId) === local.last) {
+      throw new Error("Pass either a transaction id or --last, not both/neither.");
+    }
+    const config = await loadConfig(options);
+    const runtime = await createRuntime(config, { routerMode: "mock" });
+    try {
+      const result = local.last
+        ? await runtime.executor.undoLast({ ...(local.reason ? { reason: local.reason } : {}) })
+        : await runtime.executor.undo(txId as string, {
+            ...(local.reason ? { reason: local.reason } : {}),
+          });
+      const promoted = await runtime.learning.promote().catch((error: unknown) => {
+        console.error(`[learning] rule promotion failed: ${describeError(error)}`);
+        return [];
+      });
+      output({ ...result, promoted }, options.json ?? false, () => {
+        console.log(`Undone: ${result.record.txId}`);
+        for (const restored of result.restored) console.log(`  restored ${restored}`);
+        for (const trashed of result.trashed) console.log(`  moved copy to trash ${trashed}`);
+        if (!result.restored.length && !result.trashed.length)
+          console.log("  no filesystem changes were required");
+        console.log(`  recorded ${result.feedback.length} negative feedback event(s)`);
+        if (local.reason) console.log(`  reason: ${local.reason}`);
+        printPromoted(promoted);
+      });
+    } finally {
+      await runtime.close();
+    }
+  });
 
-const review = program
-  .command("review")
-  .description("inspect and resolve files parked in _Review");
+const review = program.command("review").description("inspect and resolve files parked in _Review");
 
 review
   .command("list")
@@ -1250,7 +1265,10 @@ review
 review
   .command("approve [txIds...]")
   .description("accept suggested destinations (one/many txIds or all matching --dir) and move out of _Review")
-  .option("--dir <suggestedDir>", "batch-approve all pending items sharing this suggested Workspace/... directory")
+  .option(
+    "--dir <suggestedDir>",
+    "batch-approve all pending items sharing this suggested Workspace/... directory",
+  )
   .option("--name <fileName>", "set destination filename (keeping original extension for files)")
   .option("--restore-name", "keep/restore originalName instead of any suggestedName", false)
   .option("--reason <text>", "optional note stored with the feedback event")
@@ -1260,83 +1278,87 @@ review
       local: { dir?: string; name?: string; restoreName: boolean; reason?: string },
       command: Command,
     ) => {
-    const options = asGlobal(command);
-    if (!local.dir && txIds.length === 0) {
-      throw new Error("Pass at least one txId or --dir <suggestedDir>.");
-    }
-    if (local.dir && txIds.length > 0) {
-      throw new Error("Pass either txIds or --dir <suggestedDir>, not both.");
-    }
-    const config = await loadConfig(options);
-    const runtime = await createRuntime(config, { routerMode: "mock" });
-    try {
-      if (local.dir) {
-        const batch = await runtime.review.approveBySuggestedDir(local.dir, {
-          ...(local.name ? { targetName: local.name } : {}),
-          ...(local.restoreName ? { restoreName: true } : {}),
-          ...(local.reason ? { reason: local.reason } : {}),
-        });
-        output(batch, options.json ?? false, () => {
-          console.log(`Batch approve for ${batch.suggestedDir}: ${batch.resolved.length}/${batch.matched} resolved.`);
-          for (const res of batch.resolved) {
-            console.log(`  Resolved ${res.originalTxId} -> ${res.targetPath}`);
+      const options = asGlobal(command);
+      if (!local.dir && txIds.length === 0) {
+        throw new Error("Pass at least one txId or --dir <suggestedDir>.");
+      }
+      if (local.dir && txIds.length > 0) {
+        throw new Error("Pass either txIds or --dir <suggestedDir>, not both.");
+      }
+      const config = await loadConfig(options);
+      const runtime = await createRuntime(config, { routerMode: "mock" });
+      try {
+        if (local.dir) {
+          const batch = await runtime.review.approveBySuggestedDir(local.dir, {
+            ...(local.name ? { targetName: local.name } : {}),
+            ...(local.restoreName ? { restoreName: true } : {}),
+            ...(local.reason ? { reason: local.reason } : {}),
+          });
+          output(batch, options.json ?? false, () => {
+            console.log(
+              `Batch approve for ${batch.suggestedDir}: ${batch.resolved.length}/${batch.matched} resolved.`,
+            );
+            for (const res of batch.resolved) {
+              console.log(`  Resolved ${res.originalTxId} -> ${res.targetPath}`);
+              printPromoted(res.promoted);
+            }
+            for (const fail of batch.failures) {
+              console.log(`  ! Failed ${fail.txId}: ${fail.error}`);
+            }
+          });
+          if (batch.failures.length > 0) process.exitCode = 1;
+          return;
+        }
+
+        const [singleTxId] = txIds;
+        if (txIds.length === 1 && singleTxId) {
+          const result = await runtime.review.resolve(singleTxId, {
+            approve: true,
+            ...(local.name ? { targetName: local.name } : {}),
+            ...(local.restoreName ? { restoreName: true } : {}),
+            ...(local.reason ? { reason: local.reason } : {}),
+          });
+          output(result, options.json ?? false, () => {
+            console.log(`Resolved ${result.originalTxId} (${result.resolution})`);
+            console.log(`  target: ${result.targetPath}`);
+            if (result.txId) console.log(`  transaction: ${result.txId}`);
+            if (result.promotionError) console.log(`  ! rule promotion failed: ${result.promotionError}`);
+            printPromoted(result.promoted);
+          });
+          return;
+        }
+
+        const resolved: ReviewResolution[] = [];
+        const failures: Array<{ txId: string; error: string }> = [];
+        for (const txId of txIds) {
+          try {
+            resolved.push(
+              await runtime.review.resolve(txId, {
+                approve: true,
+                ...(local.name ? { targetName: local.name } : {}),
+                ...(local.restoreName ? { restoreName: true } : {}),
+                ...(local.reason ? { reason: local.reason } : {}),
+              }),
+            );
+          } catch (error) {
+            failures.push({ txId, error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        output({ resolved, failures }, options.json ?? false, () => {
+          for (const res of resolved) {
+            console.log(`Resolved ${res.originalTxId} -> ${res.targetPath}`);
             printPromoted(res.promoted);
           }
-          for (const fail of batch.failures) {
-            console.log(`  ! Failed ${fail.txId}: ${fail.error}`);
+          for (const fail of failures) {
+            console.log(`! Failed ${fail.txId}: ${fail.error}`);
           }
         });
-        if (batch.failures.length > 0) process.exitCode = 1;
-        return;
+        if (failures.length > 0) process.exitCode = 1;
+      } finally {
+        await runtime.close();
       }
-
-      if (txIds.length === 1) {
-        const result = await runtime.review.resolve(txIds[0]!, {
-          approve: true,
-          ...(local.name ? { targetName: local.name } : {}),
-          ...(local.restoreName ? { restoreName: true } : {}),
-          ...(local.reason ? { reason: local.reason } : {}),
-        });
-        output(result, options.json ?? false, () => {
-          console.log(`Resolved ${result.originalTxId} (${result.resolution})`);
-          console.log(`  target: ${result.targetPath}`);
-          if (result.txId) console.log(`  transaction: ${result.txId}`);
-          if (result.promotionError) console.log(`  ! rule promotion failed: ${result.promotionError}`);
-          printPromoted(result.promoted);
-        });
-        return;
-      }
-
-      const resolved: ReviewResolution[] = [];
-      const failures: Array<{ txId: string; error: string }> = [];
-      for (const txId of txIds) {
-        try {
-          resolved.push(
-            await runtime.review.resolve(txId, {
-              approve: true,
-              ...(local.name ? { targetName: local.name } : {}),
-              ...(local.restoreName ? { restoreName: true } : {}),
-              ...(local.reason ? { reason: local.reason } : {}),
-            }),
-          );
-        } catch (error) {
-          failures.push({ txId, error: error instanceof Error ? error.message : String(error) });
-        }
-      }
-      output({ resolved, failures }, options.json ?? false, () => {
-        for (const res of resolved) {
-          console.log(`Resolved ${res.originalTxId} -> ${res.targetPath}`);
-          printPromoted(res.promoted);
-        }
-        for (const fail of failures) {
-          console.log(`! Failed ${fail.txId}: ${fail.error}`);
-        }
-      });
-      if (failures.length > 0) process.exitCode = 1;
-    } finally {
-      await runtime.close();
-    }
-  });
+    },
+  );
 
 review
   .command("move <txId>")
@@ -1351,32 +1373,35 @@ review
       local: { to: string; name?: string; restoreName: boolean; reason?: string },
       command: Command,
     ) => {
-    const options = asGlobal(command);
-    const config = await loadConfig(options);
-    const runtime = await createRuntime(config, { routerMode: "mock" });
-    try {
-      const result = await runtime.review.resolve(txId, {
-        toDir: local.to,
-        ...(local.name ? { targetName: local.name } : {}),
-        ...(local.restoreName ? { restoreName: true } : {}),
-        ...(local.reason ? { reason: local.reason } : {}),
-      });
-      output(result, options.json ?? false, () => {
-        console.log(`Resolved ${result.originalTxId} (${result.resolution})`);
-        console.log(`  target: ${result.targetPath}`);
-        if (result.txId) console.log(`  transaction: ${result.txId}`);
-        if (local.reason) console.log(`  reason: ${local.reason}`);
-        if (result.promotionError) console.log(`  ! rule promotion failed: ${result.promotionError}`);
-        printPromoted(result.promoted);
-      });
-    } finally {
-      await runtime.close();
-    }
-  });
+      const options = asGlobal(command);
+      const config = await loadConfig(options);
+      const runtime = await createRuntime(config, { routerMode: "mock" });
+      try {
+        const result = await runtime.review.resolve(txId, {
+          toDir: local.to,
+          ...(local.name ? { targetName: local.name } : {}),
+          ...(local.restoreName ? { restoreName: true } : {}),
+          ...(local.reason ? { reason: local.reason } : {}),
+        });
+        output(result, options.json ?? false, () => {
+          console.log(`Resolved ${result.originalTxId} (${result.resolution})`);
+          console.log(`  target: ${result.targetPath}`);
+          if (result.txId) console.log(`  transaction: ${result.txId}`);
+          if (local.reason) console.log(`  reason: ${local.reason}`);
+          if (result.promotionError) console.log(`  ! rule promotion failed: ${result.promotionError}`);
+          printPromoted(result.promoted);
+        });
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
 
 program
   .command("reconcile")
-  .description("reconcile manual Explorer moves from _Review or inside Workspace with the ledger and feedback log")
+  .description(
+    "reconcile manual Explorer moves from _Review or inside Workspace with the ledger and feedback log",
+  )
   .option("--dry-run", "report manual moves without updating the ledger or promoting rules", false)
   .action(async (local: { dryRun: boolean }, command: Command) => {
     const options = asGlobal(command);
@@ -1402,45 +1427,53 @@ program
     }
   });
 
-const rules = program
-  .command("rules")
-  .description("mine, replay and promote Tier-1 rule proposals");
+const rules = program.command("rules").description("mine, replay and promote Tier-1 rule proposals");
 
 rules
   .command("analyze")
   .description("find repeated corrections and Tier-2 decisions worth a Tier-1 rule")
   .option("--threshold <n>", "minimum samples", (value: string) => Number.parseInt(value, 10))
-  .option("--limit <n>", "historical samples to inspect", (value: string) => Number.parseInt(value, 10), 2_000)
+  .option(
+    "--limit <n>",
+    "historical samples to inspect",
+    (value: string) => Number.parseInt(value, 10),
+    2_000,
+  )
   .option("--write", "append safe candidates to rules.proposed.yaml", false)
   .option("--include-broad", "also propose extension-only candidates for ambiguous formats", false)
-  .action(async (local: { threshold?: number; limit: number; write: boolean; includeBroad: boolean }, command: Command) => {
-    const options = asGlobal(command);
-    const config = await loadConfig(options);
-    const runtime = await createRuntime(config, { routerMode: "mock" });
-    try {
-      const analysis = await runtime.evolution.analyze({
-        ...(local.threshold !== undefined ? { minSamples: local.threshold } : {}),
-        sampleLimit: local.limit,
-      });
-      const written = local.write
-        ? await runtime.evolution.writeCandidates(analysis.candidates, {
-            includeBroad: local.includeBroad,
-          })
-        : undefined;
-      output({ analysis, written }, options.json ?? false, () => {
-        printPatternAnalysis(analysis);
-        if (written) {
-          console.log(`\nWrote ${written.written.length} proposal(s) to rules.proposed.yaml.`);
-          for (const entry of written.written) console.log(`  ${entry.ruleId}`);
-          for (const skipped of written.skipped) console.log(`  SKIP ${skipped.ruleId}: ${skipped.reason}`);
-        } else {
-          console.log("\nRead-only analysis. Pass --write to append safe proposals.");
-        }
-      });
-    } finally {
-      await runtime.close();
-    }
-  });
+  .action(
+    async (
+      local: { threshold?: number; limit: number; write: boolean; includeBroad: boolean },
+      command: Command,
+    ) => {
+      const options = asGlobal(command);
+      const config = await loadConfig(options);
+      const runtime = await createRuntime(config, { routerMode: "mock" });
+      try {
+        const analysis = await runtime.evolution.analyze({
+          ...(local.threshold !== undefined ? { minSamples: local.threshold } : {}),
+          sampleLimit: local.limit,
+        });
+        const written = local.write
+          ? await runtime.evolution.writeCandidates(analysis.candidates, {
+              includeBroad: local.includeBroad,
+            })
+          : undefined;
+        output({ analysis, written }, options.json ?? false, () => {
+          printPatternAnalysis(analysis);
+          if (written) {
+            console.log(`\nWrote ${written.written.length} proposal(s) to rules.proposed.yaml.`);
+            for (const entry of written.written) console.log(`  ${entry.ruleId}`);
+            for (const skipped of written.skipped) console.log(`  SKIP ${skipped.ruleId}: ${skipped.reason}`);
+          } else {
+            console.log("\nRead-only analysis. Pass --write to append safe proposals.");
+          }
+        });
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
 
 rules
   .command("test")
@@ -1469,7 +1502,14 @@ rules
   .option("--limit <n>", "historical samples to replay", (value: string) => Number.parseInt(value, 10), 1_000)
   .action(
     async (
-      local: { id?: string[]; allowConflicts: boolean; prepend: boolean; before?: string; dryRun: boolean; limit: number },
+      local: {
+        id?: string[];
+        allowConflicts: boolean;
+        prepend: boolean;
+        before?: string;
+        dryRun: boolean;
+        limit: number;
+      },
       command: Command,
     ) => {
       const options = asGlobal(command);
@@ -1630,7 +1670,9 @@ program
             );
           }
         }
-        console.log(`Queue: ${snapshot.queue.pending} pending, ${snapshot.queue.done} done, ${snapshot.queue.failed} failed`);
+        console.log(
+          `Queue: ${snapshot.queue.pending} pending, ${snapshot.queue.done} done, ${snapshot.queue.failed} failed`,
+        );
         console.log("Sources:");
         for (const source of snapshot.sources) {
           console.log(
@@ -1640,7 +1682,9 @@ program
         console.log("Recent transactions:");
         if (snapshot.recentTransactions.length === 0) console.log("  (none)");
         for (const record of snapshot.recentTransactions) {
-          const target = record.operations.find((operation) => operation.dstPath)?.dstPath ?? record.operations[0]?.srcPath;
+          const target =
+            record.operations.find((operation) => operation.dstPath)?.dstPath ??
+            record.operations[0]?.srcPath;
           console.log(
             `  ${record.txId}  ${record.status.padEnd(8)} ${formatTime(record.createdAt)}  ${target ?? ""}`,
           );
@@ -1655,6 +1699,83 @@ program
       ledger.close();
     }
   });
+
+program
+  .command("serve")
+  .description("start the local HTTP + SSE API for an independent web frontend")
+  .option("--host <addr>", "bind address (default loopback)")
+  .option("--port <n>", "HTTP port", "4317")
+  .option("--token <secret>", "bearer token (defaults to PIFV_API_TOKEN or a generated token)")
+  .option("--no-auth", "disable bearer auth for local debugging only")
+  .option("--allow-non-loopback", "allow binding and Host headers outside loopback", false)
+  .option("--cors-origin <origin>", "allowed CORS origin (repeatable)", collectOption, [])
+  .option("--watch", "start the file watcher immediately", false)
+  .option("--dry-run", "run watcher/scans without writing", false)
+  .action(
+    async (
+      local: {
+        host?: string;
+        port: string;
+        token?: string;
+        auth: boolean;
+        allowNonLoopback: boolean;
+        corsOrigin: string[];
+        watch: boolean;
+        dryRun: boolean;
+      },
+      command: Command,
+    ) => {
+      const options = asGlobal(command);
+      const config = await loadConfig(options);
+      const token = local.token ?? process.env.PIFV_API_TOKEN;
+      const host = await createServerHost({
+        config,
+        routerMode: routerMode(options.router, config),
+        ...(token ? { token } : {}),
+        noAuth: !local.auth,
+        overrides: {
+          ...(options.root ? { sandboxRoot: options.root } : {}),
+          ...(options.db ? { databasePath: options.db } : {}),
+          ...(options.router ? { routerMode: routerMode(options.router, config) } : {}),
+        },
+      });
+      const running = await startServer({
+        host,
+        hostname: local.host ?? "127.0.0.1",
+        port: Number.parseInt(local.port, 10),
+        allowNonLoopback: local.allowNonLoopback,
+        ...(local.corsOrigin.length > 0 ? { corsOrigins: local.corsOrigin } : {}),
+      });
+
+      const address = `http://${running.hostname}:${running.port}`;
+      console.log(`PiFileVault API: ${address}`);
+      console.log(`OpenAPI:         ${address}/api/v1/openapi.json`);
+      console.log(`Health:          ${address}/api/v1/health`);
+      if (!local.auth) {
+        console.log("Auth:            DISABLED (--no-auth)");
+      } else if (token) {
+        console.log("Auth:            bearer token configured");
+      } else {
+        console.log(`Auth:            bearer token ${host.auth.token}`);
+      }
+      if (local.watch) {
+        const status = await host.watcher.start({ dryRun: local.dryRun });
+        console.log(`Watcher:         on (${status.watchedRoots.join(", ") || "no roots"})`);
+      }
+
+      let closing = false;
+      const shutdown = async (signal: string): Promise<void> => {
+        if (closing) return;
+        closing = true;
+        console.log(`\n[serve] ${signal} received; shutting down`);
+        await new Promise<void>((resolve) => running.server.close(() => resolve()));
+        await host.close();
+        process.exitCode = 0;
+      };
+      process.once("SIGINT", () => void shutdown("SIGINT"));
+      process.once("SIGTERM", () => void shutdown("SIGTERM"));
+    },
+  );
 
 program.parseAsync(process.argv).catch((error: unknown) => {
   console.error(`pifv: ${describeError(error)}`);

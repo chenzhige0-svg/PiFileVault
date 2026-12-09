@@ -12,7 +12,7 @@ import registerRouterTools, {
   readTextFile,
   readZipEntry,
   searchLedgerRecords,
-} from "../src/router-tools.extension.js";
+} from "../src/router-tools.js";
 
 function storedZip(entries: Record<string, string>): Buffer {
   const locals: Buffer[] = [];
@@ -95,10 +95,7 @@ describe("router read-only tools", () => {
 
   it("reads one text entry from a ZIP without extracting it", async () => {
     const archive = path.join(root, "project.zip");
-    await writeFile(
-      archive,
-      storedZip({ "package.json": '{"name":"demo"}', "README.md": "# Demo project" }),
-    );
+    await writeFile(archive, storedZip({ "package.json": '{"name":"demo"}', "README.md": "# Demo project" }));
 
     await expect(readZipEntry(archive, "package.json")).resolves.toContain('"name":"demo"');
     await expect(readZipEntry(archive, "README.md", 5)).resolves.toContain("# Dem");
@@ -108,12 +105,12 @@ describe("router read-only tools", () => {
 
   it("registers a structured submit tool", () => {
     const names: string[] = [];
-    const api = {
-      registerTool: (definition: { name: string }) => {
+    const api: Parameters<typeof registerRouterTools>[0] = {
+      registerTool: (definition) => {
         names.push(definition.name);
       },
     };
-    registerRouterTools(api as unknown as Parameters<typeof registerRouterTools>[0]);
+    registerRouterTools(api);
     expect(names).toContain("pifv_submit_plan");
     expect(names).toContain("pifv_list_dir");
     expect(names).toContain("pifv_search_ledger");
@@ -141,17 +138,18 @@ describe("router read-only tools", () => {
         readableFiles: [currentFile],
         listOnlyDirs: [inbox],
         excludedRoots: [foreignSource],
-        searchLedger: async () => [
-          {
-            path: path.join(workspace, "Finance", "old.pdf"),
-            originalName: "old.pdf",
-            ext: ".pdf",
-            mime: "application/pdf",
-            category: "Finance",
-            tags: ["invoice"],
-            targetDir: "Workspace/Finance",
-          },
-        ],
+        searchLedger: () =>
+          Promise.resolve([
+            {
+              path: path.join(workspace, "Finance", "old.pdf"),
+              originalName: "old.pdf",
+              ext: ".pdf",
+              mime: "application/pdf",
+              category: "Finance",
+              tags: ["invoice"],
+              targetDir: "Workspace/Finance",
+            },
+          ]),
       },
       async () => {
         await expect(readTextFile(currentFile)).resolves.toContain("current file content");

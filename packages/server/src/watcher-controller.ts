@@ -1,12 +1,7 @@
 import type { FileEvent } from "@pifv/shared";
 import type { PipelineRuntime } from "@pifv/pipeline";
 import { startSandboxMonitor, type SandboxMonitorHandle } from "@pifv/pipeline";
-import {
-  createAdapter,
-  startWatcher,
-  type WatcherHandle,
-  type WatcherSource,
-} from "@pifv/watcher";
+import { createAdapter, startWatcher, type WatcherHandle, type WatcherSource } from "@pifv/watcher";
 import type { WatcherStatus } from "@pifv/api-contract";
 
 import { ServerError } from "./errors.js";

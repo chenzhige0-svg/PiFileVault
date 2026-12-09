@@ -55,7 +55,9 @@ export async function listExistingDirs(
     }
 
     const files = entries
-      .filter((entry) => entry.isFile() && !entry.name.startsWith(".") && !SKIP_FILES.has(entry.name.toLowerCase()))
+      .filter(
+        (entry) => entry.isFile() && !entry.name.startsWith(".") && !SKIP_FILES.has(entry.name.toLowerCase()),
+      )
       .map((entry) => entry.name);
 
     results.push({

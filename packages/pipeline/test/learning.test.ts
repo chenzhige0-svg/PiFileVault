@@ -13,13 +13,16 @@ function mustProcess(result: Awaited<ReturnType<TestEnvironment["pipeline"]["pro
   return result;
 }
 
-function fakeRouter(create: (input: RouterInput) => ActionPlan): { router: SemanticRouter; calls: RouterInput[] } {
+function fakeRouter(create: (input: RouterInput) => ActionPlan): {
+  router: SemanticRouter;
+  calls: RouterInput[];
+} {
   const calls: RouterInput[] = [];
   const router: SemanticRouter = {
     id: "mock",
-    async classify(input) {
+    classify(input) {
       calls.push(input);
-      return create(input);
+      return Promise.resolve(create(input));
     },
   };
   return { router, calls };

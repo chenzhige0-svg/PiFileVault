@@ -179,7 +179,9 @@ describe("ledger feedback memory", () => {
       originalName: "invoice-42.txt",
     });
 
-    const undo = await executor.undo(result.record.txId, { reason: "this invoice belongs to the client folder" });
+    const undo = await executor.undo(result.record.txId, {
+      reason: "this invoice belongs to the client folder",
+    });
     expect(undo.restored).toEqual([source]);
     expect(undo.feedback).toHaveLength(1);
     expect(undo.feedback[0]).toMatchObject({

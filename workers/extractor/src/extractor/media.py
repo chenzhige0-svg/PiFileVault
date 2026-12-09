@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -80,7 +81,11 @@ def _parse_mp3(path: str, file_size: int) -> dict[str, Any]:
             pos = 0
             # Skip extended header if flagged
             if (header[5] & 0x40) and len(tag_bytes) >= 4:
-                ext_size = _synchsafe_to_int(tag_bytes[:4]) if version >= 4 else struct.unpack(">I", tag_bytes[:4])[0]
+                ext_size = (
+                    _synchsafe_to_int(tag_bytes[:4])
+                    if version >= 4
+                    else struct.unpack(">I", tag_bytes[:4])[0]
+                )
                 pos = ext_size if version >= 4 else ext_size + 4
 
             frame_map = {
@@ -201,7 +206,10 @@ def _parse_flac(path: str) -> dict[str, Any]:
                         if "=" in item:
                             k, v = item.split("=", 1)
                             kl = k.strip().lower()
-                            if kl in {"title", "artist", "album", "date", "genre", "tracknumber"} and v.strip():
+                            if (
+                                kl in {"title", "artist", "album", "date", "genre", "tracknumber"}
+                                and v.strip()
+                            ):
                                 key = "track" if kl == "tracknumber" else kl
                                 tags[key] = _clean_text(v)
             if length > len(payload):
@@ -425,16 +433,12 @@ def _ffprobe_enrich(path: str, meta: dict[str, Any]) -> None:
     if isinstance(fmt, dict):
         with_dur = fmt.get("duration")
         if with_dur is not None and "durationSec" not in meta:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 meta["durationSec"] = round(float(with_dur), 2)
-            except (TypeError, ValueError):
-                pass
         with_br = fmt.get("bit_rate")
         if with_br is not None and "bitRate" not in meta:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 meta["bitRate"] = int(with_br)
-            except (TypeError, ValueError):
-                pass
         fmt_tags = fmt.get("tags")
         if isinstance(fmt_tags, dict) and fmt_tags:
             tags = dict(meta.get("tags") or {})
@@ -463,10 +467,8 @@ def _ffprobe_enrich(path: str, meta: dict[str, Any]) -> None:
                 a_count += 1
                 meta.setdefault("audioCodec", stream.get("codec_name"))
                 if stream.get("sample_rate") and "sampleRateHz" not in meta:
-                    try:
+                    with contextlib.suppress(TypeError, ValueError):
                         meta["sampleRateHz"] = int(stream["sample_rate"])
-                    except (TypeError, ValueError):
-                        pass
                 if stream.get("channels") and "channels" not in meta:
                     meta["channels"] = int(stream["channels"])
             elif stype == "subtitle":
@@ -480,7 +482,7 @@ def _ffprobe_enrich(path: str, meta: dict[str, Any]) -> None:
 
 
 def _format_duration(seconds: float) -> str:
-    whole = int(round(seconds))
+    whole = round(seconds)
     mins, secs = divmod(whole, 60)
     hours, mins = divmod(mins, 60)
     if hours:
@@ -533,9 +535,7 @@ def parse_media(
     if codecs:
         parts.append(f"Codecs: {' / '.join(str(c) for c in codecs)}")
     if media.get("sampleRateHz") or media.get("channels"):
-        parts.append(
-            f"Audio stream: {media.get('channels', '?')}ch @ {media.get('sampleRateHz', '?')}Hz"
-        )
+        parts.append(f"Audio stream: {media.get('channels', '?')}ch @ {media.get('sampleRateHz', '?')}Hz")
     if media.get("audioTracks") or media.get("subtitleTracks"):
         parts.append(
             f"Tracks: video={media.get('videoTracks', 0)} audio={media.get('audioTracks', 0)} subtitle={media.get('subtitleTracks', 0)}"
