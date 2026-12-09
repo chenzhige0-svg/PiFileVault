@@ -4,7 +4,7 @@
   "info": {
     "title": "PiFileVault Local Daemon API",
     "version": "0.1.0",
-    "description": "Local-first HTTP + SSE API for PiFileVault sandbox management, review queue, ledger queries, rules evolution, and L3 Copilot."
+    "description": "Local-first HTTP + SSE API for PiFileVault sandbox management, review queue, ledger queries, rules evolution, L3 Copilot, and the L4 local library bridge."
   },
   "servers": [
     {
@@ -54,6 +54,9 @@
     },
     {
       "name": "Cache"
+    },
+    {
+      "name": "L4 Library"
     },
     {
       "name": "Events"
@@ -40194,6 +40197,3022 @@
         }
       }
     },
+    "/api/v1/l4/files": {
+      "get": {
+        "operationId": "getL4ManifestPage",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Plugin-only paged manifest of authorized Workspace files",
+        "security": [
+          {
+            "l4Ingest": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Opaque cursor returned by the previous page; omit for the first page",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Maximum entries per page, 1-200",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plugin-only paged manifest of authorized Workspace files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "protocolVersion": {
+                          "type": "number",
+                          "const": 1,
+                          "description": "L4 protocol major version; a mismatch is rejected before any query"
+                        },
+                        "scanId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "description": "Identifies one complete filesystem scan; every page of a snapshot shares it"
+                        },
+                        "complete": {
+                          "type": "boolean",
+                          "description": "True only on the last page of a complete scan. A plugin must not delete missing entries until it has seen this flag for the scan"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "ref": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 8192,
+                                "description": "Opaque, signed file reference; plugins must not parse or construct it"
+                              },
+                              "relativePath": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096,
+                                "description": "POSIX-style path relative to the Workspace root, never absolute"
+                              },
+                              "version": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 160,
+                                "description": "Content version; pass it back unchanged when searching or reading"
+                              },
+                              "size": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991,
+                                "description": "File size in bytes"
+                              },
+                              "modifiedAt": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991,
+                                "description": "File modification time in Unix milliseconds"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "markdown",
+                                  "text",
+                                  "pdf",
+                                  "docx"
+                                ],
+                                "description": "Supported document family for the first L4 release"
+                              },
+                              "mime": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "description": "MIME type derived from the allowlisted extension"
+                              },
+                              "title": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                                "description": "Display title from the ledger or the file name"
+                              },
+                              "project": {
+                                "description": "Ledger project when a row matches",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "category": {
+                                "description": "Ledger category when a row matches",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "tags": {
+                                "maxItems": 20,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "description": "Ledger tags, at most twenty"
+                              },
+                              "ledgerId": {
+                                "description": "Matched ledger file id, when available",
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "ref",
+                              "relativePath",
+                              "version",
+                              "size",
+                              "modifiedAt",
+                              "kind",
+                              "mime",
+                              "title",
+                              "tags"
+                            ],
+                            "additionalProperties": false,
+                            "description": "One regular, authorized, supported file in the current scan"
+                          },
+                          "description": "Entries for this page"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "Total entries in the scan snapshot"
+                        },
+                        "generatedAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "Time the snapshot completed, Unix milliseconds"
+                        },
+                        "nextCursor": {
+                          "description": "Cursor for the next page; absent when complete is true",
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 8192
+                        }
+                      },
+                      "required": [
+                        "protocolVersion",
+                        "scanId",
+                        "complete",
+                        "items",
+                        "total",
+                        "generatedAt"
+                      ],
+                      "additionalProperties": false,
+                      "description": "One page of a complete L4 manifest snapshot"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/files/content": {
+      "post": {
+        "operationId": "readL4FileContent",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Plugin-only bounded content read by opaque file reference",
+        "security": [
+          {
+            "l4Ingest": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "Opaque file reference from the manifest"
+                  },
+                  "maxBytes": {
+                    "default": 1048576,
+                    "description": "Maximum bytes returned, up to 8 MiB",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8388608
+                  }
+                },
+                "required": [
+                  "ref"
+                ],
+                "description": "Read a file through its opaque reference"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Plugin-only bounded content read by opaque file reference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 8192,
+                          "description": "The reference that was resolved"
+                        },
+                        "version": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160,
+                          "description": "Current version at read time"
+                        },
+                        "relativePath": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096,
+                          "description": "Current Workspace-relative path"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "markdown",
+                            "text",
+                            "pdf",
+                            "docx"
+                          ],
+                          "description": "Supported document family for the first L4 release"
+                        },
+                        "mime": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "size": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "Full file size in bytes"
+                        },
+                        "encoding": {
+                          "type": "string",
+                          "enum": [
+                            "utf8",
+                            "base64"
+                          ],
+                          "description": "utf8 for Markdown/TXT, base64 for binary PDF/DOCX payloads"
+                        },
+                        "content": {
+                          "type": "string",
+                          "description": "File payload in the declared encoding"
+                        },
+                        "truncated": {
+                          "type": "boolean",
+                          "description": "True when size exceeds maxBytes"
+                        }
+                      },
+                      "required": [
+                        "ref",
+                        "version",
+                        "relativePath",
+                        "kind",
+                        "mime",
+                        "size",
+                        "encoding",
+                        "content",
+                        "truncated"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Bounded content for one authorized file reference"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/status": {
+      "get": {
+        "operationId": "getL4Status",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "L4 connection, authorization, scan and credential status",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "L4 connection, authorization, scan and credential status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "disabled",
+                            "connecting",
+                            "ready",
+                            "indexing",
+                            "offline"
+                          ],
+                          "description": "Host-side L4 connection state"
+                        },
+                        "protocolVersion": {
+                          "type": "number",
+                          "const": 1,
+                          "description": "L4 protocol major version; a mismatch is rejected before any query"
+                        },
+                        "authorization": {
+                          "type": "object",
+                          "properties": {
+                            "workspaceSubdirs": {
+                              "maxItems": 32,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096
+                              }
+                            },
+                            "generation": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "Increments on every authorization change"
+                            },
+                            "updatedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "workspaceSubdirs",
+                            "generation",
+                            "updatedAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Current persisted authorization"
+                        },
+                        "scan": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "idle",
+                                "scanning",
+                                "complete",
+                                "failed"
+                              ],
+                              "description": "Current scan state"
+                            },
+                            "scanId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "startedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "completedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "files": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "Files in the latest committed snapshot"
+                            },
+                            "error": {
+                              "description": "Failure detail; never a stack trace",
+                              "type": "string",
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "files"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Host filesystem scan status"
+                        },
+                        "plugin": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "version": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "url": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "description": "Registered loopback base URL"
+                            },
+                            "protocolVersion": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "lastCheckedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "libraryId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "version",
+                            "url",
+                            "protocolVersion",
+                            "lastCheckedAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Active plugin identity, without credentials"
+                        },
+                        "index": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "empty",
+                                "indexing",
+                                "ready",
+                                "stale",
+                                "error"
+                              ],
+                              "description": "Plugin index readiness; only ready permits search"
+                            },
+                            "documents": {
+                              "description": "Documents known to the plugin",
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "indexedDocuments": {
+                              "description": "Documents fully indexed",
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "updatedAt": {
+                              "description": "Last successful index update",
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "progress": {
+                              "description": "Index progress fraction, 0-1",
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "lastError": {
+                              "type": "string",
+                              "maxLength": 2000
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Plugin-reported index progress"
+                        },
+                        "credential": {
+                          "description": "Credential metadata; the secret is never returned here",
+                          "type": "object",
+                          "properties": {
+                            "scope": {
+                              "type": "string",
+                              "const": "l4:read"
+                            },
+                            "issuedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "expiresAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "revokedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "scope",
+                            "issuedAt",
+                            "expiresAt"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "lastError": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "state",
+                        "protocolVersion",
+                        "authorization",
+                        "scan"
+                      ],
+                      "additionalProperties": false,
+                      "description": "L4 connection, authorization, scan and credential status"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/enable": {
+      "post": {
+        "operationId": "enableL4",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Validate a loopback plugin and enable L4 for authorized Workspace subdirectories",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "plugin": {
+                    "type": "object",
+                    "properties": {
+                      "url": {
+                        "type": "string",
+                        "maxLength": 2048,
+                        "format": "uri",
+                        "description": "Plugin base URL; only http(s) loopback hosts are accepted"
+                      },
+                      "token": {
+                        "description": "Optional bearer token the daemon presents to the plugin",
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 4096
+                      },
+                      "timeoutMs": {
+                        "default": 5000,
+                        "description": "Per-request timeout for health, index, search and read calls",
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 60000
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "description": "Independently started local plugin registration"
+                  },
+                  "authorization": {
+                    "description": "Replaces stored authorization when present; otherwise the stored list is used",
+                    "type": "object",
+                    "properties": {
+                      "workspaceSubdirs": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        },
+                        "description": "Explicitly authorized Workspace-relative directories; empty revokes access"
+                      }
+                    },
+                    "required": [
+                      "workspaceSubdirs"
+                    ]
+                  },
+                  "ingestToken": {
+                    "description": "Optional operator-supplied plugin credential. When omitted the daemon generates one and returns it once",
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "plugin"
+                ],
+                "description": "Enable L4 for a loopback plugin and authorize Workspace subdirectories"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Validate a loopback plugin and enable L4 for authorized Workspace subdirectories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "disabled",
+                                "connecting",
+                                "ready",
+                                "indexing",
+                                "offline"
+                              ],
+                              "description": "Host-side L4 connection state"
+                            },
+                            "protocolVersion": {
+                              "type": "number",
+                              "const": 1,
+                              "description": "L4 protocol major version; a mismatch is rejected before any query"
+                            },
+                            "authorization": {
+                              "type": "object",
+                              "properties": {
+                                "workspaceSubdirs": {
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4096
+                                  }
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "Increments on every authorization change"
+                                },
+                                "updatedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "workspaceSubdirs",
+                                "generation",
+                                "updatedAt"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Current persisted authorization"
+                            },
+                            "scan": {
+                              "type": "object",
+                              "properties": {
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "idle",
+                                    "scanning",
+                                    "complete",
+                                    "failed"
+                                  ],
+                                  "description": "Current scan state"
+                                },
+                                "scanId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "startedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "completedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "files": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "Files in the latest committed snapshot"
+                                },
+                                "error": {
+                                  "description": "Failure detail; never a stack trace",
+                                  "type": "string",
+                                  "maxLength": 4000
+                                }
+                              },
+                              "required": [
+                                "status",
+                                "files"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Host filesystem scan status"
+                            },
+                            "plugin": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "version": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "url": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 2048,
+                                  "description": "Registered loopback base URL"
+                                },
+                                "protocolVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "lastCheckedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "libraryId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "version",
+                                "url",
+                                "protocolVersion",
+                                "lastCheckedAt"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Active plugin identity, without credentials"
+                            },
+                            "index": {
+                              "type": "object",
+                              "properties": {
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "empty",
+                                    "indexing",
+                                    "ready",
+                                    "stale",
+                                    "error"
+                                  ],
+                                  "description": "Plugin index readiness; only ready permits search"
+                                },
+                                "documents": {
+                                  "description": "Documents known to the plugin",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "indexedDocuments": {
+                                  "description": "Documents fully indexed",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "updatedAt": {
+                                  "description": "Last successful index update",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "progress": {
+                                  "description": "Index progress fraction, 0-1",
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                "lastError": {
+                                  "type": "string",
+                                  "maxLength": 2000
+                                }
+                              },
+                              "required": [
+                                "state"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Plugin-reported index progress"
+                            },
+                            "credential": {
+                              "description": "Credential metadata; the secret is never returned here",
+                              "type": "object",
+                              "properties": {
+                                "scope": {
+                                  "type": "string",
+                                  "const": "l4:read"
+                                },
+                                "issuedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "expiresAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "revokedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "scope",
+                                "issuedAt",
+                                "expiresAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "lastError": {
+                              "type": "string",
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "state",
+                            "protocolVersion",
+                            "authorization",
+                            "scan"
+                          ],
+                          "additionalProperties": false,
+                          "description": "L4 connection, authorization, scan and credential status"
+                        },
+                        "credential": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Scoped bearer credential for /api/v1/l4/files* only; returned only at issuance"
+                            },
+                            "scope": {
+                              "type": "string",
+                              "const": "l4:read",
+                              "description": "Credential scope"
+                            },
+                            "issuedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "expiresAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "token",
+                            "scope",
+                            "issuedAt",
+                            "expiresAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Plugin credential issued for manifest and content reads"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "credential"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Enable/replace result plus the one-time plugin credential"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/disable": {
+      "post": {
+        "operationId": "disableL4",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Stop forwarding, revoke the plugin credential, and keep the service running",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop forwarding, revoke the plugin credential, and keep the service running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "disabled",
+                                "connecting",
+                                "ready",
+                                "indexing",
+                                "offline"
+                              ],
+                              "description": "Host-side L4 connection state"
+                            },
+                            "protocolVersion": {
+                              "type": "number",
+                              "const": 1,
+                              "description": "L4 protocol major version; a mismatch is rejected before any query"
+                            },
+                            "authorization": {
+                              "type": "object",
+                              "properties": {
+                                "workspaceSubdirs": {
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4096
+                                  }
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "Increments on every authorization change"
+                                },
+                                "updatedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "workspaceSubdirs",
+                                "generation",
+                                "updatedAt"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Current persisted authorization"
+                            },
+                            "scan": {
+                              "type": "object",
+                              "properties": {
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "idle",
+                                    "scanning",
+                                    "complete",
+                                    "failed"
+                                  ],
+                                  "description": "Current scan state"
+                                },
+                                "scanId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "startedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "completedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "files": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "Files in the latest committed snapshot"
+                                },
+                                "error": {
+                                  "description": "Failure detail; never a stack trace",
+                                  "type": "string",
+                                  "maxLength": 4000
+                                }
+                              },
+                              "required": [
+                                "status",
+                                "files"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Host filesystem scan status"
+                            },
+                            "plugin": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "version": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "url": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 2048,
+                                  "description": "Registered loopback base URL"
+                                },
+                                "protocolVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "lastCheckedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "libraryId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "version",
+                                "url",
+                                "protocolVersion",
+                                "lastCheckedAt"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Active plugin identity, without credentials"
+                            },
+                            "index": {
+                              "type": "object",
+                              "properties": {
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "empty",
+                                    "indexing",
+                                    "ready",
+                                    "stale",
+                                    "error"
+                                  ],
+                                  "description": "Plugin index readiness; only ready permits search"
+                                },
+                                "documents": {
+                                  "description": "Documents known to the plugin",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "indexedDocuments": {
+                                  "description": "Documents fully indexed",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "updatedAt": {
+                                  "description": "Last successful index update",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "progress": {
+                                  "description": "Index progress fraction, 0-1",
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                "lastError": {
+                                  "type": "string",
+                                  "maxLength": 2000
+                                }
+                              },
+                              "required": [
+                                "state"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Plugin-reported index progress"
+                            },
+                            "credential": {
+                              "description": "Credential metadata; the secret is never returned here",
+                              "type": "object",
+                              "properties": {
+                                "scope": {
+                                  "type": "string",
+                                  "const": "l4:read"
+                                },
+                                "issuedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "expiresAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "revokedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "scope",
+                                "issuedAt",
+                                "expiresAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "lastError": {
+                              "type": "string",
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "state",
+                            "protocolVersion",
+                            "authorization",
+                            "scan"
+                          ],
+                          "additionalProperties": false,
+                          "description": "L4 connection, authorization, scan and credential status"
+                        },
+                        "revokedAt": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "Time the active credential was revoked"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "revokedAt"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Disable result"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/replace": {
+      "post": {
+        "operationId": "replaceL4",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Swap to a verified ready plugin; on failure the previous instance stays active",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "plugin": {
+                    "type": "object",
+                    "properties": {
+                      "url": {
+                        "type": "string",
+                        "maxLength": 2048,
+                        "format": "uri",
+                        "description": "Plugin base URL; only http(s) loopback hosts are accepted"
+                      },
+                      "token": {
+                        "description": "Optional bearer token the daemon presents to the plugin",
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 4096
+                      },
+                      "timeoutMs": {
+                        "default": 5000,
+                        "description": "Per-request timeout for health, index, search and read calls",
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 60000
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "description": "Independently started local plugin registration"
+                  },
+                  "authorization": {
+                    "description": "Replaces stored authorization when present; otherwise the stored list is used",
+                    "type": "object",
+                    "properties": {
+                      "workspaceSubdirs": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        },
+                        "description": "Explicitly authorized Workspace-relative directories; empty revokes access"
+                      }
+                    },
+                    "required": [
+                      "workspaceSubdirs"
+                    ]
+                  },
+                  "ingestToken": {
+                    "description": "Optional operator-supplied plugin credential. When omitted the daemon generates one and returns it once",
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "plugin"
+                ],
+                "description": "Replace the active plugin after the candidate reports a ready index; failure keeps the old instance"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Swap to a verified ready plugin; on failure the previous instance stays active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "disabled",
+                                "connecting",
+                                "ready",
+                                "indexing",
+                                "offline"
+                              ],
+                              "description": "Host-side L4 connection state"
+                            },
+                            "protocolVersion": {
+                              "type": "number",
+                              "const": 1,
+                              "description": "L4 protocol major version; a mismatch is rejected before any query"
+                            },
+                            "authorization": {
+                              "type": "object",
+                              "properties": {
+                                "workspaceSubdirs": {
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 4096
+                                  }
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "Increments on every authorization change"
+                                },
+                                "updatedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "workspaceSubdirs",
+                                "generation",
+                                "updatedAt"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Current persisted authorization"
+                            },
+                            "scan": {
+                              "type": "object",
+                              "properties": {
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "idle",
+                                    "scanning",
+                                    "complete",
+                                    "failed"
+                                  ],
+                                  "description": "Current scan state"
+                                },
+                                "scanId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "startedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "completedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "files": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991,
+                                  "description": "Files in the latest committed snapshot"
+                                },
+                                "error": {
+                                  "description": "Failure detail; never a stack trace",
+                                  "type": "string",
+                                  "maxLength": 4000
+                                }
+                              },
+                              "required": [
+                                "status",
+                                "files"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Host filesystem scan status"
+                            },
+                            "plugin": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "version": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "url": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 2048,
+                                  "description": "Registered loopback base URL"
+                                },
+                                "protocolVersion": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "lastCheckedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "libraryId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "version",
+                                "url",
+                                "protocolVersion",
+                                "lastCheckedAt"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Active plugin identity, without credentials"
+                            },
+                            "index": {
+                              "type": "object",
+                              "properties": {
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "empty",
+                                    "indexing",
+                                    "ready",
+                                    "stale",
+                                    "error"
+                                  ],
+                                  "description": "Plugin index readiness; only ready permits search"
+                                },
+                                "documents": {
+                                  "description": "Documents known to the plugin",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "indexedDocuments": {
+                                  "description": "Documents fully indexed",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "updatedAt": {
+                                  "description": "Last successful index update",
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "progress": {
+                                  "description": "Index progress fraction, 0-1",
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                "lastError": {
+                                  "type": "string",
+                                  "maxLength": 2000
+                                }
+                              },
+                              "required": [
+                                "state"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Plugin-reported index progress"
+                            },
+                            "credential": {
+                              "description": "Credential metadata; the secret is never returned here",
+                              "type": "object",
+                              "properties": {
+                                "scope": {
+                                  "type": "string",
+                                  "const": "l4:read"
+                                },
+                                "issuedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "expiresAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "revokedAt": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "scope",
+                                "issuedAt",
+                                "expiresAt"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "lastError": {
+                              "type": "string",
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "state",
+                            "protocolVersion",
+                            "authorization",
+                            "scan"
+                          ],
+                          "additionalProperties": false,
+                          "description": "L4 connection, authorization, scan and credential status"
+                        },
+                        "credential": {
+                          "type": "object",
+                          "properties": {
+                            "token": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Scoped bearer credential for /api/v1/l4/files* only; returned only at issuance"
+                            },
+                            "scope": {
+                              "type": "string",
+                              "const": "l4:read",
+                              "description": "Credential scope"
+                            },
+                            "issuedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "expiresAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "token",
+                            "scope",
+                            "issuedAt",
+                            "expiresAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Plugin credential issued for manifest and content reads"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "credential"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Enable/replace result plus the one-time plugin credential"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/authorization": {
+      "put": {
+        "operationId": "setL4Authorization",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Replace the explicitly authorized Workspace subdirectories",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "workspaceSubdirs": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "description": "Explicitly authorized Workspace-relative directories; empty revokes access"
+                  }
+                },
+                "required": [
+                  "workspaceSubdirs"
+                ],
+                "description": "Explicit user authorization for L4 file access"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replace the explicitly authorized Workspace subdirectories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "authorization": {
+                          "type": "object",
+                          "properties": {
+                            "workspaceSubdirs": {
+                              "maxItems": 32,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096
+                              }
+                            },
+                            "generation": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "Increments on every authorization change"
+                            },
+                            "updatedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "workspaceSubdirs",
+                            "generation",
+                            "updatedAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Current persisted authorization"
+                        },
+                        "scan": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "idle",
+                                "scanning",
+                                "complete",
+                                "failed"
+                              ],
+                              "description": "Current scan state"
+                            },
+                            "scanId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "startedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "completedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "files": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "Files in the latest committed snapshot"
+                            },
+                            "error": {
+                              "description": "Failure detail; never a stack trace",
+                              "type": "string",
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "files"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Host filesystem scan status"
+                        }
+                      },
+                      "required": [
+                        "authorization",
+                        "scan"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Authorization update result"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/scan": {
+      "post": {
+        "operationId": "rescanL4",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Run a full reconcile scan and return its final state",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run a full reconcile scan and return its final state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "scan": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "idle",
+                                "scanning",
+                                "complete",
+                                "failed"
+                              ],
+                              "description": "Current scan state"
+                            },
+                            "scanId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "startedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "completedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "files": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "Files in the latest committed snapshot"
+                            },
+                            "error": {
+                              "description": "Failure detail; never a stack trace",
+                              "type": "string",
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "files"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Host filesystem scan status"
+                        }
+                      },
+                      "required": [
+                        "scan"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Manual reconcile result"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/search": {
+      "post": {
+        "operationId": "searchL4",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Search the active plugin and revalidate every hit before returning it",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "Natural-language or keyword query"
+                  },
+                  "limit": {
+                    "default": 10,
+                    "description": "Maximum hits after host revalidation",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  },
+                  "maxExcerptChars": {
+                    "default": 240,
+                    "description": "Maximum excerpt length returned to the model",
+                    "type": "integer",
+                    "minimum": 40,
+                    "maximum": 600
+                  },
+                  "filters": {
+                    "description": "Optional metadata filters applied by the plugin",
+                    "type": "object",
+                    "properties": {
+                      "kinds": {
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "markdown",
+                            "text",
+                            "pdf",
+                            "docx"
+                          ],
+                          "description": "Supported document family for the first L4 release"
+                        }
+                      },
+                      "project": {
+                        "type": "string",
+                        "maxLength": 300
+                      },
+                      "category": {
+                        "type": "string",
+                        "maxLength": 300
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "description": "Search the authorized L4 library"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Search the active plugin and revalidate every hit before returning it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "hits": {
+                          "maxItems": 20,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "ref": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 8192
+                              },
+                              "version": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 160
+                              },
+                              "relativePath": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096
+                              },
+                              "title": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "page": {
+                                "description": "One-based PDF page",
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "section": {
+                                "description": "DOCX/Markdown heading or section",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "excerpt": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 600,
+                                "description": "Short excerpt, already length-limited"
+                              },
+                              "score": {
+                                "description": "Plugin ranking score when available",
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "ref",
+                              "version",
+                              "relativePath",
+                              "title",
+                              "excerpt"
+                            ],
+                            "additionalProperties": false,
+                            "description": "One host-revalidated search hit"
+                          }
+                        },
+                        "filtered": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "Hits removed because authorization or the file version changed"
+                        },
+                        "index": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "empty",
+                                "indexing",
+                                "ready",
+                                "stale",
+                                "error"
+                              ],
+                              "description": "Plugin index readiness; only ready permits search"
+                            },
+                            "documents": {
+                              "description": "Documents known to the plugin",
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "indexedDocuments": {
+                              "description": "Documents fully indexed",
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "updatedAt": {
+                              "description": "Last successful index update",
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "progress": {
+                              "description": "Index progress fraction, 0-1",
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "lastError": {
+                              "type": "string",
+                              "maxLength": 2000
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Plugin-reported index progress"
+                        },
+                        "plugin": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "version": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "url": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "description": "Registered loopback base URL"
+                            },
+                            "protocolVersion": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "lastCheckedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "libraryId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "version",
+                            "url",
+                            "protocolVersion",
+                            "lastCheckedAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Active plugin identity, without credentials"
+                        }
+                      },
+                      "required": [
+                        "hits",
+                        "filtered",
+                        "plugin"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Search result after host authorization and version revalidation"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/l4/read": {
+      "post": {
+        "operationId": "readL4Reference",
+        "tags": [
+          "L4 Library"
+        ],
+        "summary": "Read extracted text by reference after authorization and version checks",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "Reference from a manifest or search hit"
+                  },
+                  "version": {
+                    "description": "Expected version; a mismatch returns L4_FILE_CHANGED",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "maxChars": {
+                    "default": 4000,
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 8000
+                  },
+                  "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "section": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "ref"
+                ],
+                "description": "Read extracted text back through the plugin"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read extracted text by reference after authorization and version checks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ref": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 8192
+                        },
+                        "version": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
+                        "relativePath": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        },
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "page": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "section": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "text": {
+                          "type": "string",
+                          "description": "Extracted text, already limited to maxChars"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        },
+                        "plugin": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "version": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "url": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "description": "Registered loopback base URL"
+                            },
+                            "protocolVersion": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "lastCheckedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "libraryId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "version",
+                            "url",
+                            "protocolVersion",
+                            "lastCheckedAt"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Active plugin identity, without credentials"
+                        }
+                      },
+                      "required": [
+                        "ref",
+                        "version",
+                        "relativePath",
+                        "title",
+                        "text",
+                        "truncated",
+                        "plugin"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Extracted text returned by the plugin after host revalidation"
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timestamp": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or request error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden by security policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "streamEvents",
@@ -40286,6 +43305,11 @@
         "in": "query",
         "name": "ticket",
         "description": "Short-lived (60s) single-scope ticket minted via POST /api/v1/auth/stream-ticket for SSE or raw preview."
+      },
+      "l4Ingest": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Plugin-only scoped credential returned once by POST /api/v1/l4/enable or /replace. It can read the L4 manifest and content and is rejected after disable/replace even when daemon auth is disabled."
       }
     },
     "schemas": {
@@ -40351,7 +43375,32 @@
           "COPILOT_SESSION_NOT_FOUND",
           "COPILOT_BUSY",
           "COPILOT_APPROVAL_NOT_FOUND",
-          "COPILOT_NOT_WAITING"
+          "COPILOT_NOT_WAITING",
+          "L4_DISABLED",
+          "L4_ALREADY_ENABLED",
+          "L4_NOT_ENABLED",
+          "L4_NOT_AUTHORIZED",
+          "L4_INVALID_PLUGIN_URL",
+          "L4_PROTOCOL_MISMATCH",
+          "L4_PLUGIN_OFFLINE",
+          "L4_PLUGIN_ERROR",
+          "L4_BAD_RESPONSE",
+          "L4_TIMEOUT",
+          "L4_CANCELLED",
+          "L4_STALE_INSTANCE",
+          "L4_INDEX_NOT_READY",
+          "L4_SCAN_FAILED",
+          "L4_SCAN_IN_PROGRESS",
+          "L4_SCAN_CHANGED",
+          "L4_REF_INVALID",
+          "L4_REF_NOT_INDEXED",
+          "L4_CURSOR_INVALID",
+          "L4_FILE_MOVED",
+          "L4_FILE_DELETED",
+          "L4_FILE_CHANGED",
+          "L4_FILE_UNREADABLE",
+          "L4_AUTHORIZATION_REVOKED",
+          "L4_CREDENTIAL_INVALID"
         ]
       },
       "ApiErrorDetail": {
@@ -40419,7 +43468,32 @@
               "COPILOT_SESSION_NOT_FOUND",
               "COPILOT_BUSY",
               "COPILOT_APPROVAL_NOT_FOUND",
-              "COPILOT_NOT_WAITING"
+              "COPILOT_NOT_WAITING",
+              "L4_DISABLED",
+              "L4_ALREADY_ENABLED",
+              "L4_NOT_ENABLED",
+              "L4_NOT_AUTHORIZED",
+              "L4_INVALID_PLUGIN_URL",
+              "L4_PROTOCOL_MISMATCH",
+              "L4_PLUGIN_OFFLINE",
+              "L4_PLUGIN_ERROR",
+              "L4_BAD_RESPONSE",
+              "L4_TIMEOUT",
+              "L4_CANCELLED",
+              "L4_STALE_INSTANCE",
+              "L4_INDEX_NOT_READY",
+              "L4_SCAN_FAILED",
+              "L4_SCAN_IN_PROGRESS",
+              "L4_SCAN_CHANGED",
+              "L4_REF_INVALID",
+              "L4_REF_NOT_INDEXED",
+              "L4_CURSOR_INVALID",
+              "L4_FILE_MOVED",
+              "L4_FILE_DELETED",
+              "L4_FILE_CHANGED",
+              "L4_FILE_UNREADABLE",
+              "L4_AUTHORIZATION_REVOKED",
+              "L4_CREDENTIAL_INVALID"
             ]
           },
           "message": {
@@ -40511,7 +43585,32 @@
                   "COPILOT_SESSION_NOT_FOUND",
                   "COPILOT_BUSY",
                   "COPILOT_APPROVAL_NOT_FOUND",
-                  "COPILOT_NOT_WAITING"
+                  "COPILOT_NOT_WAITING",
+                  "L4_DISABLED",
+                  "L4_ALREADY_ENABLED",
+                  "L4_NOT_ENABLED",
+                  "L4_NOT_AUTHORIZED",
+                  "L4_INVALID_PLUGIN_URL",
+                  "L4_PROTOCOL_MISMATCH",
+                  "L4_PLUGIN_OFFLINE",
+                  "L4_PLUGIN_ERROR",
+                  "L4_BAD_RESPONSE",
+                  "L4_TIMEOUT",
+                  "L4_CANCELLED",
+                  "L4_STALE_INSTANCE",
+                  "L4_INDEX_NOT_READY",
+                  "L4_SCAN_FAILED",
+                  "L4_SCAN_IN_PROGRESS",
+                  "L4_SCAN_CHANGED",
+                  "L4_REF_INVALID",
+                  "L4_REF_NOT_INDEXED",
+                  "L4_CURSOR_INVALID",
+                  "L4_FILE_MOVED",
+                  "L4_FILE_DELETED",
+                  "L4_FILE_CHANGED",
+                  "L4_FILE_UNREADABLE",
+                  "L4_AUTHORIZATION_REVOKED",
+                  "L4_CREDENTIAL_INVALID"
                 ]
               },
               "message": {
@@ -53372,6 +56471,1705 @@
           "dryRun"
         ],
         "additionalProperties": false
+      },
+      "L4FileEntry": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "description": "Opaque, signed file reference; plugins must not parse or construct it"
+          },
+          "relativePath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "POSIX-style path relative to the Workspace root, never absolute"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "Content version; pass it back unchanged when searching or reading"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "File size in bytes"
+          },
+          "modifiedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "File modification time in Unix milliseconds"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "text",
+              "pdf",
+              "docx"
+            ],
+            "description": "Supported document family for the first L4 release"
+          },
+          "mime": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "MIME type derived from the allowlisted extension"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Display title from the ledger or the file name"
+          },
+          "project": {
+            "description": "Ledger project when a row matches",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "category": {
+            "description": "Ledger category when a row matches",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "tags": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "description": "Ledger tags, at most twenty"
+          },
+          "ledgerId": {
+            "description": "Matched ledger file id, when available",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "ref",
+          "relativePath",
+          "version",
+          "size",
+          "modifiedAt",
+          "kind",
+          "mime",
+          "title",
+          "tags"
+        ],
+        "additionalProperties": false,
+        "description": "One regular, authorized, supported file in the current scan"
+      },
+      "L4ManifestPage": {
+        "type": "object",
+        "properties": {
+          "protocolVersion": {
+            "type": "number",
+            "const": 1,
+            "description": "L4 protocol major version; a mismatch is rejected before any query"
+          },
+          "scanId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Identifies one complete filesystem scan; every page of a snapshot shares it"
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "True only on the last page of a complete scan. A plugin must not delete missing entries until it has seen this flag for the scan"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192,
+                  "description": "Opaque, signed file reference; plugins must not parse or construct it"
+                },
+                "relativePath": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "POSIX-style path relative to the Workspace root, never absolute"
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160,
+                  "description": "Content version; pass it back unchanged when searching or reading"
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "File size in bytes"
+                },
+                "modifiedAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "File modification time in Unix milliseconds"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "markdown",
+                    "text",
+                    "pdf",
+                    "docx"
+                  ],
+                  "description": "Supported document family for the first L4 release"
+                },
+                "mime": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "MIME type derived from the allowlisted extension"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "description": "Display title from the ledger or the file name"
+                },
+                "project": {
+                  "description": "Ledger project when a row matches",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "category": {
+                  "description": "Ledger category when a row matches",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "tags": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "description": "Ledger tags, at most twenty"
+                },
+                "ledgerId": {
+                  "description": "Matched ledger file id, when available",
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "ref",
+                "relativePath",
+                "version",
+                "size",
+                "modifiedAt",
+                "kind",
+                "mime",
+                "title",
+                "tags"
+              ],
+              "additionalProperties": false,
+              "description": "One regular, authorized, supported file in the current scan"
+            },
+            "description": "Entries for this page"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Total entries in the scan snapshot"
+          },
+          "generatedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Time the snapshot completed, Unix milliseconds"
+          },
+          "nextCursor": {
+            "description": "Cursor for the next page; absent when complete is true",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
+        },
+        "required": [
+          "protocolVersion",
+          "scanId",
+          "complete",
+          "items",
+          "total",
+          "generatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One page of a complete L4 manifest snapshot"
+      },
+      "L4ContentRequest": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "description": "Opaque file reference from the manifest"
+          },
+          "maxBytes": {
+            "default": 1048576,
+            "description": "Maximum bytes returned, up to 8 MiB",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8388608
+          }
+        },
+        "required": [
+          "ref",
+          "maxBytes"
+        ],
+        "additionalProperties": false,
+        "description": "Read a file through its opaque reference"
+      },
+      "L4ContentResponse": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "description": "The reference that was resolved"
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "Current version at read time"
+          },
+          "relativePath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Current Workspace-relative path"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "text",
+              "pdf",
+              "docx"
+            ],
+            "description": "Supported document family for the first L4 release"
+          },
+          "mime": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Full file size in bytes"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "description": "utf8 for Markdown/TXT, base64 for binary PDF/DOCX payloads"
+          },
+          "content": {
+            "type": "string",
+            "description": "File payload in the declared encoding"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when size exceeds maxBytes"
+          }
+        },
+        "required": [
+          "ref",
+          "version",
+          "relativePath",
+          "kind",
+          "mime",
+          "size",
+          "encoding",
+          "content",
+          "truncated"
+        ],
+        "additionalProperties": false,
+        "description": "Bounded content for one authorized file reference"
+      },
+      "L4IndexStatus": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "empty",
+              "indexing",
+              "ready",
+              "stale",
+              "error"
+            ],
+            "description": "Plugin index readiness; only ready permits search"
+          },
+          "documents": {
+            "description": "Documents known to the plugin",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "indexedDocuments": {
+            "description": "Documents fully indexed",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "description": "Last successful index update",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "progress": {
+            "description": "Index progress fraction, 0-1",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "lastError": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false,
+        "description": "Plugin-reported index progress"
+      },
+      "L4PluginHealth": {
+        "type": "object",
+        "properties": {
+          "protocolVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Plugin protocol major version; must equal the daemon's supported version"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "indexing"
+            ],
+            "description": "Live plugin availability"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "libraryId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "index": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "empty",
+                  "indexing",
+                  "ready",
+                  "stale",
+                  "error"
+                ],
+                "description": "Plugin index readiness; only ready permits search"
+              },
+              "documents": {
+                "description": "Documents known to the plugin",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "indexedDocuments": {
+                "description": "Documents fully indexed",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "updatedAt": {
+                "description": "Last successful index update",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "progress": {
+                "description": "Index progress fraction, 0-1",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "lastError": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false,
+            "description": "Plugin-reported index progress"
+          },
+          "capabilities": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "description": "Advertised capabilities"
+          }
+        },
+        "required": [
+          "protocolVersion",
+          "state",
+          "name",
+          "version",
+          "index",
+          "capabilities"
+        ],
+        "additionalProperties": false,
+        "description": "Plugin health response"
+      },
+      "L4PluginInfo": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "Registered loopback base URL"
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "lastCheckedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "libraryId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "url",
+          "protocolVersion",
+          "lastCheckedAt"
+        ],
+        "additionalProperties": false,
+        "description": "Active plugin identity, without credentials"
+      },
+      "L4ScanStatus": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "scanning",
+              "complete",
+              "failed"
+            ],
+            "description": "Current scan state"
+          },
+          "scanId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "startedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "completedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Files in the latest committed snapshot"
+          },
+          "error": {
+            "description": "Failure detail; never a stack trace",
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "status",
+          "files"
+        ],
+        "additionalProperties": false,
+        "description": "Host filesystem scan status"
+      },
+      "L4SearchHit": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "relativePath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "page": {
+            "description": "One-based PDF page",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "section": {
+            "description": "DOCX/Markdown heading or section",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600,
+            "description": "Short excerpt, already length-limited"
+          },
+          "score": {
+            "description": "Plugin ranking score when available",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ref",
+          "version",
+          "relativePath",
+          "title",
+          "excerpt"
+        ],
+        "additionalProperties": false,
+        "description": "One host-revalidated search hit"
+      },
+      "L4SearchResponse": {
+        "type": "object",
+        "properties": {
+          "hits": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "relativePath": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "page": {
+                  "description": "One-based PDF page",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "section": {
+                  "description": "DOCX/Markdown heading or section",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "excerpt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 600,
+                  "description": "Short excerpt, already length-limited"
+                },
+                "score": {
+                  "description": "Plugin ranking score when available",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "ref",
+                "version",
+                "relativePath",
+                "title",
+                "excerpt"
+              ],
+              "additionalProperties": false,
+              "description": "One host-revalidated search hit"
+            }
+          },
+          "filtered": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Hits removed because authorization or the file version changed"
+          },
+          "index": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "empty",
+                  "indexing",
+                  "ready",
+                  "stale",
+                  "error"
+                ],
+                "description": "Plugin index readiness; only ready permits search"
+              },
+              "documents": {
+                "description": "Documents known to the plugin",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "indexedDocuments": {
+                "description": "Documents fully indexed",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "updatedAt": {
+                "description": "Last successful index update",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "progress": {
+                "description": "Index progress fraction, 0-1",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "lastError": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false,
+            "description": "Plugin-reported index progress"
+          },
+          "plugin": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Registered loopback base URL"
+              },
+              "protocolVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "lastCheckedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "libraryId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "name",
+              "version",
+              "url",
+              "protocolVersion",
+              "lastCheckedAt"
+            ],
+            "additionalProperties": false,
+            "description": "Active plugin identity, without credentials"
+          }
+        },
+        "required": [
+          "hits",
+          "filtered",
+          "plugin"
+        ],
+        "additionalProperties": false,
+        "description": "Search result after host authorization and version revalidation"
+      },
+      "L4ReadResponse": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "relativePath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "section": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "text": {
+            "type": "string",
+            "description": "Extracted text, already limited to maxChars"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "plugin": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Registered loopback base URL"
+              },
+              "protocolVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "lastCheckedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "libraryId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "name",
+              "version",
+              "url",
+              "protocolVersion",
+              "lastCheckedAt"
+            ],
+            "additionalProperties": false,
+            "description": "Active plugin identity, without credentials"
+          }
+        },
+        "required": [
+          "ref",
+          "version",
+          "relativePath",
+          "title",
+          "text",
+          "truncated",
+          "plugin"
+        ],
+        "additionalProperties": false,
+        "description": "Extracted text returned by the plugin after host revalidation"
+      },
+      "L4StatusResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "connecting",
+              "ready",
+              "indexing",
+              "offline"
+            ],
+            "description": "Host-side L4 connection state"
+          },
+          "protocolVersion": {
+            "type": "number",
+            "const": 1,
+            "description": "L4 protocol major version; a mismatch is rejected before any query"
+          },
+          "authorization": {
+            "type": "object",
+            "properties": {
+              "workspaceSubdirs": {
+                "maxItems": 32,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                }
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Increments on every authorization change"
+              },
+              "updatedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "workspaceSubdirs",
+              "generation",
+              "updatedAt"
+            ],
+            "additionalProperties": false,
+            "description": "Current persisted authorization"
+          },
+          "scan": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "idle",
+                  "scanning",
+                  "complete",
+                  "failed"
+                ],
+                "description": "Current scan state"
+              },
+              "scanId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "startedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "completedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "files": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Files in the latest committed snapshot"
+              },
+              "error": {
+                "description": "Failure detail; never a stack trace",
+                "type": "string",
+                "maxLength": 4000
+              }
+            },
+            "required": [
+              "status",
+              "files"
+            ],
+            "additionalProperties": false,
+            "description": "Host filesystem scan status"
+          },
+          "plugin": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "Registered loopback base URL"
+              },
+              "protocolVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "lastCheckedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "libraryId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "name",
+              "version",
+              "url",
+              "protocolVersion",
+              "lastCheckedAt"
+            ],
+            "additionalProperties": false,
+            "description": "Active plugin identity, without credentials"
+          },
+          "index": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "empty",
+                  "indexing",
+                  "ready",
+                  "stale",
+                  "error"
+                ],
+                "description": "Plugin index readiness; only ready permits search"
+              },
+              "documents": {
+                "description": "Documents known to the plugin",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "indexedDocuments": {
+                "description": "Documents fully indexed",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "updatedAt": {
+                "description": "Last successful index update",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "progress": {
+                "description": "Index progress fraction, 0-1",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "lastError": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false,
+            "description": "Plugin-reported index progress"
+          },
+          "credential": {
+            "description": "Credential metadata; the secret is never returned here",
+            "type": "object",
+            "properties": {
+              "scope": {
+                "type": "string",
+                "const": "l4:read"
+              },
+              "issuedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "expiresAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "revokedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "scope",
+              "issuedAt",
+              "expiresAt"
+            ],
+            "additionalProperties": false
+          },
+          "lastError": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "enabled",
+          "state",
+          "protocolVersion",
+          "authorization",
+          "scan"
+        ],
+        "additionalProperties": false,
+        "description": "L4 connection, authorization, scan and credential status"
+      },
+      "L4EnableResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "connecting",
+                  "ready",
+                  "indexing",
+                  "offline"
+                ],
+                "description": "Host-side L4 connection state"
+              },
+              "protocolVersion": {
+                "type": "number",
+                "const": 1,
+                "description": "L4 protocol major version; a mismatch is rejected before any query"
+              },
+              "authorization": {
+                "type": "object",
+                "properties": {
+                  "workspaceSubdirs": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Increments on every authorization change"
+                  },
+                  "updatedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "workspaceSubdirs",
+                  "generation",
+                  "updatedAt"
+                ],
+                "additionalProperties": false,
+                "description": "Current persisted authorization"
+              },
+              "scan": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "idle",
+                      "scanning",
+                      "complete",
+                      "failed"
+                    ],
+                    "description": "Current scan state"
+                  },
+                  "scanId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "startedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "completedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "files": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Files in the latest committed snapshot"
+                  },
+                  "error": {
+                    "description": "Failure detail; never a stack trace",
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "status",
+                  "files"
+                ],
+                "additionalProperties": false,
+                "description": "Host filesystem scan status"
+              },
+              "plugin": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Registered loopback base URL"
+                  },
+                  "protocolVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "lastCheckedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "libraryId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "name",
+                  "version",
+                  "url",
+                  "protocolVersion",
+                  "lastCheckedAt"
+                ],
+                "additionalProperties": false,
+                "description": "Active plugin identity, without credentials"
+              },
+              "index": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "empty",
+                      "indexing",
+                      "ready",
+                      "stale",
+                      "error"
+                    ],
+                    "description": "Plugin index readiness; only ready permits search"
+                  },
+                  "documents": {
+                    "description": "Documents known to the plugin",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "indexedDocuments": {
+                    "description": "Documents fully indexed",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "updatedAt": {
+                    "description": "Last successful index update",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "progress": {
+                    "description": "Index progress fraction, 0-1",
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "lastError": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "additionalProperties": false,
+                "description": "Plugin-reported index progress"
+              },
+              "credential": {
+                "description": "Credential metadata; the secret is never returned here",
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "string",
+                    "const": "l4:read"
+                  },
+                  "issuedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "expiresAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "revokedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "scope",
+                  "issuedAt",
+                  "expiresAt"
+                ],
+                "additionalProperties": false
+              },
+              "lastError": {
+                "type": "string",
+                "maxLength": 4000
+              }
+            },
+            "required": [
+              "enabled",
+              "state",
+              "protocolVersion",
+              "authorization",
+              "scan"
+            ],
+            "additionalProperties": false,
+            "description": "L4 connection, authorization, scan and credential status"
+          },
+          "credential": {
+            "type": "object",
+            "properties": {
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Scoped bearer credential for /api/v1/l4/files* only; returned only at issuance"
+              },
+              "scope": {
+                "type": "string",
+                "const": "l4:read",
+                "description": "Credential scope"
+              },
+              "issuedAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "expiresAt": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "token",
+              "scope",
+              "issuedAt",
+              "expiresAt"
+            ],
+            "additionalProperties": false,
+            "description": "Plugin credential issued for manifest and content reads"
+          }
+        },
+        "required": [
+          "status",
+          "credential"
+        ],
+        "additionalProperties": false,
+        "description": "Enable/replace result plus the one-time plugin credential"
+      },
+      "L4DisableResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "connecting",
+                  "ready",
+                  "indexing",
+                  "offline"
+                ],
+                "description": "Host-side L4 connection state"
+              },
+              "protocolVersion": {
+                "type": "number",
+                "const": 1,
+                "description": "L4 protocol major version; a mismatch is rejected before any query"
+              },
+              "authorization": {
+                "type": "object",
+                "properties": {
+                  "workspaceSubdirs": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Increments on every authorization change"
+                  },
+                  "updatedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "workspaceSubdirs",
+                  "generation",
+                  "updatedAt"
+                ],
+                "additionalProperties": false,
+                "description": "Current persisted authorization"
+              },
+              "scan": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "idle",
+                      "scanning",
+                      "complete",
+                      "failed"
+                    ],
+                    "description": "Current scan state"
+                  },
+                  "scanId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "startedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "completedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "files": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Files in the latest committed snapshot"
+                  },
+                  "error": {
+                    "description": "Failure detail; never a stack trace",
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "status",
+                  "files"
+                ],
+                "additionalProperties": false,
+                "description": "Host filesystem scan status"
+              },
+              "plugin": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Registered loopback base URL"
+                  },
+                  "protocolVersion": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "lastCheckedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "libraryId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "name",
+                  "version",
+                  "url",
+                  "protocolVersion",
+                  "lastCheckedAt"
+                ],
+                "additionalProperties": false,
+                "description": "Active plugin identity, without credentials"
+              },
+              "index": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "empty",
+                      "indexing",
+                      "ready",
+                      "stale",
+                      "error"
+                    ],
+                    "description": "Plugin index readiness; only ready permits search"
+                  },
+                  "documents": {
+                    "description": "Documents known to the plugin",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "indexedDocuments": {
+                    "description": "Documents fully indexed",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "updatedAt": {
+                    "description": "Last successful index update",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "progress": {
+                    "description": "Index progress fraction, 0-1",
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "lastError": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "additionalProperties": false,
+                "description": "Plugin-reported index progress"
+              },
+              "credential": {
+                "description": "Credential metadata; the secret is never returned here",
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "string",
+                    "const": "l4:read"
+                  },
+                  "issuedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "expiresAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "revokedAt": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "scope",
+                  "issuedAt",
+                  "expiresAt"
+                ],
+                "additionalProperties": false
+              },
+              "lastError": {
+                "type": "string",
+                "maxLength": 4000
+              }
+            },
+            "required": [
+              "enabled",
+              "state",
+              "protocolVersion",
+              "authorization",
+              "scan"
+            ],
+            "additionalProperties": false,
+            "description": "L4 connection, authorization, scan and credential status"
+          },
+          "revokedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Time the active credential was revoked"
+          }
+        },
+        "required": [
+          "status",
+          "revokedAt"
+        ],
+        "additionalProperties": false,
+        "description": "Disable result"
       },
       "__schema0": {
         "type": "object",

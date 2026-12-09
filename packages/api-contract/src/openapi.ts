@@ -11,6 +11,22 @@ import { ApiFailureSchema, ApiSuccessSchema, PaginationSchema } from "./envelope
 import { ApiErrorCodeSchema, ApiErrorDetailSchema } from "./errors.js";
 import { CopilotApprovalRequestSchema, CopilotStreamEventSchema, ServerEventSchema } from "./events.js";
 import {
+  L4ContentRequestSchema,
+  L4ContentResponseSchema,
+  L4DisableResponseSchema,
+  L4EnableResponseSchema,
+  L4FileEntrySchema,
+  L4IndexStatusSchema,
+  L4ManifestPageSchema,
+  L4PluginHealthSchema,
+  L4PluginInfoSchema,
+  L4ReadResponseSchema,
+  L4ScanStatusSchema,
+  L4SearchHitSchema,
+  L4SearchResponseSchema,
+  L4StatusResponseSchema,
+} from "./l4.js";
+import {
   ActionPlanSchema,
   AgentConfigSchema,
   CopilotMessageSchema,
@@ -90,6 +106,20 @@ const NAMED_COMPONENT_SCHEMAS: Record<string, z.ZodTypeAny> = {
   CacheStatusResponse: CacheStatusResponseSchema,
   CacheReleaseResponse: CacheReleaseResponseSchema,
   CacheQuarantineResponse: CacheQuarantineResponseSchema,
+  L4FileEntry: L4FileEntrySchema,
+  L4ManifestPage: L4ManifestPageSchema,
+  L4ContentRequest: L4ContentRequestSchema,
+  L4ContentResponse: L4ContentResponseSchema,
+  L4IndexStatus: L4IndexStatusSchema,
+  L4PluginHealth: L4PluginHealthSchema,
+  L4PluginInfo: L4PluginInfoSchema,
+  L4ScanStatus: L4ScanStatusSchema,
+  L4SearchHit: L4SearchHitSchema,
+  L4SearchResponse: L4SearchResponseSchema,
+  L4ReadResponse: L4ReadResponseSchema,
+  L4StatusResponse: L4StatusResponseSchema,
+  L4EnableResponse: L4EnableResponseSchema,
+  L4DisableResponse: L4DisableResponseSchema,
 };
 
 function sanitizeJsonSchema(
@@ -190,6 +220,7 @@ function securityForRoute(auth: RouteContract["auth"]): Array<Record<string, str
   if (auth === "bearer-or-ticket") {
     return [{ bearerAuth: [] }, { streamTicket: [] }];
   }
+  if (auth === "l4-ingest") return [{ l4Ingest: [] }];
   return [{ bearerAuth: [] }];
 }
 
@@ -335,7 +366,7 @@ export function buildOpenApiDocument(options: { serverUrl?: string } = {}): Open
       title: "PiFileVault Local Daemon API",
       version: "0.1.0",
       description:
-        "Local-first HTTP + SSE API for PiFileVault sandbox management, review queue, ledger queries, rules evolution, and L3 Copilot.",
+        "Local-first HTTP + SSE API for PiFileVault sandbox management, review queue, ledger queries, rules evolution, L3 Copilot, and the L4 local library bridge.",
     },
     servers: [
       {
@@ -358,6 +389,12 @@ export function buildOpenApiDocument(options: { serverUrl?: string } = {}): Open
           name: "ticket",
           description:
             "Short-lived (60s) single-scope ticket minted via POST /api/v1/auth/stream-ticket for SSE or raw preview.",
+        },
+        l4Ingest: {
+          type: "http",
+          scheme: "bearer",
+          description:
+            "Plugin-only scoped credential returned once by POST /api/v1/l4/enable or /replace. It can read the L4 manifest and content and is rejected after disable/replace even when daemon auth is disabled.",
         },
       },
       schemas: componentSchemas,

@@ -28,6 +28,7 @@ import { CopilotManager } from "./copilot-manager.js";
 import { DaemonSync } from "./daemon-sync.js";
 import { EventBus } from "./event-bus.js";
 import { JobManager } from "./job-manager.js";
+import { L4Manager } from "./l4-manager.js";
 import { applyStoredPlan } from "./plans.js";
 import { WatcherController } from "./watcher-controller.js";
 
@@ -41,6 +42,12 @@ export interface ServerHostOptions {
   /** Test seam; defaults to re-reading agent.yaml/sources.yaml/rules.yaml. */
   reloadConfig?: () => Promise<LoadedConfig>;
   retryIntervalMs?: number;
+  l4?: {
+    reconcileIntervalMs?: number;
+    credentialTtlMs?: number;
+    maxFiles?: number;
+    maxHashBytes?: number;
+  };
 }
 
 export interface RuntimeReloadReason {
@@ -62,6 +69,7 @@ export class ServerHost {
   readonly watcher: WatcherController;
   readonly jobs: JobManager;
   readonly copilot: CopilotManager;
+  readonly l4: L4Manager;
 
   config: LoadedConfig;
   runtime: PipelineRuntime;
@@ -109,6 +117,13 @@ export class ServerHost {
       events: this.events,
       withMutationLock: (operation) => this.runExclusive(operation),
     });
+    this.l4 = new L4Manager({
+      getConfig: () => this.config,
+      getLedger: () => this.runtime.ledger,
+      databasePath: () => this.config.paths.database,
+      events: this.events,
+      ...(options.l4 ?? {}),
+    });
     const l3Tools = createL3ToolDefinitions(this.l3Deps());
     this.copilot = new CopilotManager({
       getRuntime: () => this.runtime,
@@ -143,6 +158,7 @@ export class ServerHost {
       resolveInputPath: l3ResolveInputPath,
       withMutationLock: (operation) => this.runExclusive(operation),
       afterMutation: (mutation) => this.afterL3Mutation(mutation),
+      l4: this.l4.toolBridge(),
     };
   }
 
@@ -256,6 +272,7 @@ export class ServerHost {
       },
     });
     const host = new ServerHost(options, runtime, events, auth);
+    await host.l4.init();
     await host.daemonSync.start();
     return host;
   }
@@ -323,6 +340,7 @@ export class ServerHost {
     this.config = nextConfig;
     this.runtime = nextRuntime;
     this.planStore.configurePersistence(path.join(path.dirname(nextConfig.paths.database), "plans.json"));
+    await this.l4.reconfigure().catch(() => undefined);
     await previous.close().catch(() => undefined);
     for (const secondary of previousSecondaries) {
       await (await secondary.catch(() => undefined))?.close().catch(() => undefined);
@@ -350,6 +368,7 @@ export class ServerHost {
     await this.reloadChain.catch(() => undefined);
     await this.watcher.stop().catch(() => undefined);
     await this.copilot.close().catch(() => undefined);
+    await this.l4.close().catch(() => undefined);
     await this.runtime.close().catch(() => undefined);
     for (const secondary of this.secondaryRuntimes.values()) {
       await (await secondary.catch(() => undefined))?.close().catch(() => undefined);

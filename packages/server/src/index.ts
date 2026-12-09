@@ -13,6 +13,17 @@ export * from "./errors.js";
 export * from "./event-bus.js";
 export * from "./host.js";
 export * from "./job-manager.js";
+export * from "./l4-authorization.js";
+export * from "./l4-credentials.js";
+export * from "./l4-library.js";
+export * from "./l4-manager.js";
+export * from "./l4-plugin-client.js";
+export * from "./l4-plugin-session.js";
+export * from "./l4-refs.js";
+export * from "./l4-scan.js";
+export * from "./l4-snapshot.js";
+export * from "./l4-tool-bridge.js";
+export * from "./l4-types.js";
 export * from "./plans.js";
 export * from "./watcher-controller.js";
 

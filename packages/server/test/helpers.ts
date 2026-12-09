@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -36,7 +37,17 @@ export interface ServerFixture {
   close: () => Promise<void>;
 }
 
-export async function createServerFixture(options: { noAuth?: boolean } = {}): Promise<ServerFixture> {
+export async function createServerFixture(
+  options: {
+    noAuth?: boolean;
+    l4?: {
+      reconcileIntervalMs?: number;
+      credentialTtlMs?: number;
+      maxFiles?: number;
+      maxHashBytes?: number;
+    };
+  } = {},
+): Promise<ServerFixture> {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "pifv-server-"));
   const sandboxRoot = path.join(tempDir, "sandbox");
   const sourceRoot = path.join(sandboxRoot, "_Inbox_Test");
@@ -155,6 +166,7 @@ export async function createServerFixture(options: { noAuth?: boolean } = {}): P
     copilotDriver: "mock",
     noAuth: options.noAuth,
     retryIntervalMs: 60_000,
+    l4: options.l4 ?? { reconcileIntervalMs: 0 },
   });
   const app = createApp({ host });
   const token = host.auth.token;
@@ -244,4 +256,61 @@ export async function jsonData(response: Response): Promise<JsonObject> {
 
 export async function jsonError(response: Response): Promise<JsonObject> {
   return jsonProp(await jsonBody(response), "error");
+}
+
+export interface ListeningApp {
+  url: string;
+  close: () => Promise<void>;
+}
+
+/** Small HTTP wrapper so mock plugins can pull the host API over real loopback. */
+export async function listenApp(app: {
+  fetch(request: Request): Response | Promise<Response>;
+}): Promise<ListeningApp> {
+  const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) {
+      if (Buffer.isBuffer(chunk)) chunks.push(Buffer.from(chunk));
+      else chunks.push(Buffer.from(String(chunk)));
+    }
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (typeof value === "string") headers.set(name, value);
+      else if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+    }
+    const port = request.socket.localPort ?? 0;
+    const url = `http://127.0.0.1:${port}${request.url ?? "/"}`;
+    const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+    const honoRequest = new Request(url, {
+      method: request.method ?? "GET",
+      headers,
+      ...(body ? { body } : {}),
+    });
+    try {
+      const honoResponse = await app.fetch(honoRequest);
+      response.statusCode = honoResponse.status;
+      honoResponse.headers.forEach((value, name) => response.setHeader(name, value));
+      response.end(Buffer.from(await honoResponse.arrayBuffer()));
+    } catch (error) {
+      response.statusCode = 500;
+      response.end(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const server = createServer((request, response) => {
+    void handle(request, response);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a TCP listening address");
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
 }

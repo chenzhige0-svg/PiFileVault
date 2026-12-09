@@ -6,6 +6,7 @@
 L1 通用下载收件箱 -> 稳定态检测 -> Tier0/1/2 -> D:\PiFileVault 沙盒归档
 L2 第三方软件目录 -> 命名软件/目录适配器（copy / hardlink / index-only / lifecycle-archive）与可逆缓存观察
 L3 交互式共创扩展 -> pi Extension + Skills，在 @pifv/fs-guard 与规则进化闭环上受控演进
+L4 本地资料库接入 -> 显式授权 Workspace 子目录 -> 独立检索插件（健康/索引/搜索/回读）
 ```
 
 ## 1. 环境与快速开始
@@ -38,6 +39,18 @@ pnpm cli workflows list                              # 查看个人领域工作�
 pnpm serve                                           # 启动本地回环 HTTP + SSE API
 pnpm openapi:export                                  # 导出 openapi/openapi.json
 ```
+
+### L4 本地资料库
+
+L4 默认关闭。先用管理 API 显式授权 Workspace 子目录，再启用一个独立运行的本机检索插件：
+
+```powershell
+pnpm serve
+node scripts/l4-mock-plugin.mjs --host-url http://127.0.0.1:4317 `
+  --plugin-token plugin-secret --ingest-token ingest-secret-123
+```
+
+然后调用 `POST /api/v1/l4/enable`、`GET /api/v1/l4/status`、`POST /api/v1/l4/disable`、`POST /api/v1/l4/replace`。完整字段、认证、错误和示例见 [L4 插件协议](docs/l4-plugin-protocol.md)。Web Copilot 和终端 pi 共用只读工具 `search_library`、`read_library_reference`。
 
 归档触发、结构化抽取、台账和定时报告见 [个人领域工作流](extensions/user-workflows/README.md)。
 
@@ -74,6 +87,7 @@ pnpm exec tsx --tsconfig tsconfig.base.json packages/cli/src/index.ts scan "$env
 | HTTP/SSE 契约与服务 | `packages/api-contract/src/routes.ts`    | OpenAPI 3.1.0 契约；服务端实现位于 `packages/server/src/app.ts`                             |
 | CLI 入口            | `packages/cli/src/index.ts`              | Commander CLI 与受控 Copilot 启动器（`packages/cli/src/copilot.ts`）                        |
 | L3 pi 扩展          | `extensions/pi-file-tools/index.ts`      | 对接 `.pi/extensions/pifv.ts`；实现与工具注册表位于 `extensions/pi-file-tools/src/index.ts` |
+| L4 资料库连接       | `packages/server/src/l4-manager.ts`      | 授权目录扫描、插件热插拔、凭证撤销、命中复查；工具在 `extensions/pi-file-tools/src/l4-tools.ts` |
 | Python 提取侧车     | `workers/extractor/src/extractor/cli.py` | 只读元数据/文本/缩略图/OCR 侧车（不解压归档、不写盘）                                       |
 | 静态门禁与不变量    | `tools/check-invariants.mjs`             | ESLint `pifv/*` 分层与零逃生舱规则、单文件行数棘轮、文档体积守卫与 Ruff 检查                |
 
