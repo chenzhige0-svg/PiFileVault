@@ -430,11 +430,11 @@ export const DirectoryGovernanceSchema = z
       .min(0)
       .max(1)
       .default(0.9)
-      .describe("Confidence required before creating a proposed new subdirectory"),
+      .describe("Confidence required before automatically creating a valid proposed new directory"),
     requireConfirmationForNewDirs: z
       .boolean()
-      .default(true)
-      .describe("Park proposed new directories in _Review until approved once by the user"),
+      .default(false)
+      .describe("Park new directories in _Review until approved; false auto-creates at the confidence bar"),
     topLevelAllowlist: z
       .array(z.string().min(1))
       .default([...DEFAULT_DIRECTORY_TOP_LEVELS])
@@ -629,7 +629,7 @@ export type DirectorySnapshot = z.infer<typeof DirectorySnapshotSchema>;
 
 export const ActionPlanSchema = z.object({
   sourcePath: z.string().min(1).describe("Absolute path of source entry to route"),
-  targetDir: z.string().min(1).describe("Proposed relative directory under Workspace or _Review"),
+  targetDir: z.string().min(1).describe("Workspace-relative destination; review=true marks _Review"),
   targetName: z.string().min(1).optional().describe("Optional sanitized destination filename"),
   category: z.string().min(1).describe("Semantic or rule category label"),
   confidence: z.number().min(0).max(1).describe("Normalized decision confidence [0, 1]"),

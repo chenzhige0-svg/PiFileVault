@@ -1,4 +1,5 @@
 export * from "./schemas.js";
+export { DEFAULT_WORKSPACE_SKELETON } from "./constants.js";
 export * from "./atomic-write.js";
 export * from "./adapter-presets.js";
 export * from "./bibliographic.js";

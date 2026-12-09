@@ -187,6 +187,63 @@ describe("directory governance", () => {
     expect(result.reasons.join(" ")).toContain("must set isNewDir=true");
   });
 
+  it("keeps a missing allow-listed top-level valid and approvable", () => {
+    const sparse = [
+      { path: "Workspace", fileCount: 0, sampleFiles: [] },
+      { path: "Workspace/Code", fileCount: 1, sampleFiles: [] },
+    ];
+    const secondLevel = evaluate("Workspace/Documents/Text", {
+      existingDirs: sparse,
+      modelClaimedNewDir: true,
+    });
+    expect(secondLevel.allowed).toBe(false);
+    expect(secondLevel.review).toBe(true);
+    expect(secondLevel.isNewDir).toBe(true);
+    expect(secondLevel.suggestedNewDir).toBe("Workspace/Documents/Text");
+    expect(secondLevel.reasons.join(" ")).toContain("requires user confirmation");
+
+    const topLevel = evaluate("Workspace/Finance", {
+      existingDirs: sparse,
+      modelClaimedNewDir: true,
+    });
+    expect(topLevel.allowed).toBe(false);
+    expect(topLevel.suggestedNewDir).toBe("Workspace/Finance");
+    expect(topLevel.reasons.join(" ")).not.toContain("does not exist yet");
+  });
+
+  it("auto-creates a missing allow-listed top-level at high confidence", () => {
+    const sparse = [{ path: "Workspace", fileCount: 0, sampleFiles: [] }];
+    const child = evaluate("Workspace/Documents/Text", {
+      existingDirs: sparse,
+      modelClaimedNewDir: true,
+      policy: { ...policy, requireConfirmationForNewDirs: false },
+    });
+    expect(child.allowed).toBe(true);
+    expect(child.review).toBe(false);
+    expect(child.isNewDir).toBe(true);
+    expect(child.targetDir).toBe("Workspace/Documents/Text");
+
+    const topLevel = evaluate("workspace/finance", {
+      existingDirs: sparse,
+      modelClaimedNewDir: true,
+      policy: { ...policy, requireConfirmationForNewDirs: false },
+    });
+    expect(topLevel.allowed).toBe(true);
+    expect(topLevel.targetDir).toBe("Workspace/Finance");
+  });
+
+  it("still rejects a missing non-allow-listed top-level", () => {
+    const sparse = [{ path: "Workspace", fileCount: 0, sampleFiles: [] }];
+    const result = evaluate("Workspace/Papers", {
+      existingDirs: sparse,
+      modelClaimedNewDir: true,
+      policy: { ...policy, requireConfirmationForNewDirs: false },
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.suggestedNewDir).toBeUndefined();
+    expect(result.reasons.join(" ")).toContain("not in directoryGovernance.topLevelAllowlist");
+  });
+
   it("bypasses the gate when governance is disabled", () => {
     const result = evaluate("Workspace/Documents/Scans", {
       modelClaimedNewDir: true,

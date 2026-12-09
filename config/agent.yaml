@@ -19,18 +19,24 @@ dryRun: false
 confidenceThreshold: 0.7
 
 # Directory growth governance for Tier-2 semantic routes. Existing directories
-# use confidenceThreshold. New directories are much more restricted.
+# use confidenceThreshold. New directories may be allow-listed top-level domains
+# or second-level children; they use newDirConfidenceThreshold.
 directoryGovernance:
   enabled: true
   # Depth counts Workspace itself. 3 means Workspace/<TopLevel>/<Name> is the
   # deepest allowed path.
   maxDepth: 3
-  # Required only when requireConfirmationForNewDirs is false.
+  # Required confidence for any structurally valid new directory.
   newDirConfidenceThreshold: 0.9
-  # Safest default: park the file in _Review with suggestedDir recorded. The
-  # user confirms once via `review approve <txId>`, which creates the directory.
-  requireConfirmationForNewDirs: true
-  # New directories may only be created as Workspace/<allowed top-level>/<Name>.
+  # Conservative opt-in: park every accepted new directory in _Review and
+  # record suggestedDir for one-click `review approve <txId>`. The default is
+  # false so an allow-listed top-level domain (or a second-level child) grows
+  # automatically once it clears the confidence bar. Set true to require one
+  # explicit confirmation per new directory.
+  requireConfirmationForNewDirs: false
+  # New directories may be created as Workspace/<allowed top-level> or
+  # Workspace/<allowed top-level>/<Name>; a missing allow-listed parent is
+  # created together with the child.
   topLevelAllowlist:
     - Documents
     - Media

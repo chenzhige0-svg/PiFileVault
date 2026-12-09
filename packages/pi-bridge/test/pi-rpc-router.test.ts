@@ -69,7 +69,10 @@ describe("PiRpcRouter", () => {
     expect(prompt).toContain("DIRECTORY GROWTH POLICY");
     expect(prompt).toContain("Reuse is mandatory");
     expect(prompt).toContain('"isNewDir":false');
-    expect(prompt).toContain("park in _Review for user confirmation");
+    expect(prompt).toContain("auto-create only when every constraint passes");
+    expect(prompt).toContain("A missing allow-listed parent is created together with the child");
+    expect(prompt).not.toContain("except _Review when truly unsure");
+    expect(prompt).toContain("Never return a drive letter");
   });
 
   it("bounds prompt size and keeps only relevant directory rows", () => {
@@ -157,6 +160,25 @@ describe("PiRpcRouter", () => {
     expect(prompt).toContain("new-directory confidence: 0.95");
     expect(prompt).toContain("auto-create only when every constraint passes");
     expect(prompt).toContain("allowed top-level domains: Documents, Finance");
+    expect(prompt).toContain("created automatically at confidence >= 0.95");
+  });
+
+  it("describes the confirmation policy without blocking a valid proposal", () => {
+    const prompt = buildRouterPrompt({
+      ...input(),
+      directoryPolicy: {
+        enabled: true,
+        workspaceDir: "Workspace",
+        maxDepth: 3,
+        newDirConfidenceThreshold: 0.9,
+        requireConfirmationForNewDirs: true,
+        topLevelAllowlist: ["Documents", "Finance"],
+        synonymGroups: [],
+      },
+    });
+    expect(prompt).toContain("park in _Review for user confirmation");
+    expect(prompt).toContain("parked in _Review with the proposed directory");
+    expect(prompt).not.toContain("never created automatically");
   });
 
   it("passes metadata and vision previews without leaking base64 into the prompt", () => {

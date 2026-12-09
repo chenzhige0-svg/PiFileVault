@@ -973,7 +973,7 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): ToolDefin
       promptGuidelines: [
         "Call pifv_submit_plan exactly once, after at most the allowed number of read-only probes.",
         "Do not print the plan as prose or Markdown after calling it.",
-        "targetDir must be a forward-slash relative path under Workspace/ (or _Review when truly unsure).",
+        "targetDir must be a forward-slash relative path under Workspace/. Never use _Review as targetDir; submit the best semantic destination even if it does not exist yet.",
       ],
       parameters: SubmitPlanSchema,
       execute(_toolCallId, params: SubmitPlanArgs) {

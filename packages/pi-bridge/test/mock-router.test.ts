@@ -193,4 +193,100 @@ describe("MockRouter metadata evidence", () => {
     });
     expect(plan.targetDir).toBe("Workspace/Documents/Contracts");
   });
+
+  it("marks a missing destination as a new directory instead of pretending it exists", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "photo.png",
+        ext: ".png",
+        mime: "image/png",
+        metadata: { imageWidth: 100, imageHeight: 100 },
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Media/Images");
+    expect(plan.isNewDir).toBe(true);
+  });
+
+  it("does not match a short keyword inside a longer word", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "format-sample.txt",
+        ext: ".txt",
+        mime: "text/plain",
+        textPreview: "This document specifies an Internet standards track protocol.",
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Documents/Text");
+    expect(plan.reasons.join(" ")).not.toContain('"nda"');
+  });
+
+  it("still matches NDA when it is a standalone token", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "agreement.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        textPreview: "Mutual NDA between the parties.",
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Documents/Contracts");
+  });
+
+  it("matches a doi prefix that is followed by an identifier", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "paper.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        textPreview: "doi:10.1000/xyz123 and references",
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Documents/Papers");
+  });
+
+  it("matches a plural keyword form", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "invoices-2026.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        textPreview: "Monthly invoices for the quarter",
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Finance");
+  });
+
+  it("keeps an invoice PDF out of the existing Documents/PDF container", async () => {
+    const plan = await new MockRouter().classify({
+      ...input({
+        name: "acme-invoice-2026.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        textPreview: "Invoice total due 1200 USD",
+      }),
+      existingDirs: [
+        { path: "Workspace", fileCount: 0, sampleFiles: [] },
+        { path: "Workspace/Documents", fileCount: 0, sampleFiles: [] },
+        { path: "Workspace/Documents/PDF", fileCount: 5, sampleFiles: ["old.pdf"] },
+      ],
+    });
+    expect(plan.targetDir).toBe("Workspace/Finance");
+  });
+
+  it("routes a source file to Code even when Media/Video exists", async () => {
+    const plan = await new MockRouter().classify({
+      ...input({
+        name: "video-player.ts",
+        ext: ".ts",
+        mime: "video/mp2t",
+        textPreview: "export function playVideo(video: string) { return video; }",
+      }),
+      existingDirs: [
+        { path: "Workspace", fileCount: 0, sampleFiles: [] },
+        { path: "Workspace/Media", fileCount: 0, sampleFiles: [] },
+        { path: "Workspace/Media/Video", fileCount: 3, sampleFiles: ["clip.mp4"] },
+      ],
+    });
+    expect(plan.targetDir).toBe("Workspace/Code");
+  });
 });

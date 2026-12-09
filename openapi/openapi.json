@@ -479,14 +479,14 @@
                             },
                             "newDirConfidenceThreshold": {
                               "default": 0.9,
-                              "description": "Confidence required before creating a proposed new subdirectory",
+                              "description": "Confidence required before automatically creating a valid proposed new directory",
                               "type": "number",
                               "minimum": 0,
                               "maximum": 1
                             },
                             "requireConfirmationForNewDirs": {
-                              "default": true,
-                              "description": "Park proposed new directories in _Review until approved once by the user",
+                              "default": false,
+                              "description": "Park new directories in _Review until approved; false auto-creates at the confidence bar",
                               "type": "boolean"
                             },
                             "topLevelAllowlist": {
@@ -4020,7 +4020,7 @@
                                 "targetDir": {
                                   "type": "string",
                                   "minLength": 1,
-                                  "description": "Proposed relative directory under Workspace or _Review"
+                                  "description": "Workspace-relative destination; review=true marks _Review"
                                 },
                                 "targetName": {
                                   "description": "Optional sanitized destination filename",
@@ -6085,7 +6085,7 @@
                                               "targetDir": {
                                                 "type": "string",
                                                 "minLength": 1,
-                                                "description": "Proposed relative directory under Workspace or _Review"
+                                                "description": "Workspace-relative destination; review=true marks _Review"
                                               },
                                               "targetName": {
                                                 "description": "Optional sanitized destination filename",
@@ -8166,7 +8166,7 @@
                                                     "targetDir": {
                                                       "type": "string",
                                                       "minLength": 1,
-                                                      "description": "Proposed relative directory under Workspace or _Review"
+                                                      "description": "Workspace-relative destination; review=true marks _Review"
                                                     },
                                                     "targetName": {
                                                       "description": "Optional sanitized destination filename",
@@ -10260,7 +10260,7 @@
                                               "targetDir": {
                                                 "type": "string",
                                                 "minLength": 1,
-                                                "description": "Proposed relative directory under Workspace or _Review"
+                                                "description": "Workspace-relative destination; review=true marks _Review"
                                               },
                                               "targetName": {
                                                 "description": "Optional sanitized destination filename",
@@ -12347,7 +12347,7 @@
                                               "targetDir": {
                                                 "type": "string",
                                                 "minLength": 1,
-                                                "description": "Proposed relative directory under Workspace or _Review"
+                                                "description": "Workspace-relative destination; review=true marks _Review"
                                               },
                                               "targetName": {
                                                 "description": "Optional sanitized destination filename",
@@ -13383,7 +13383,7 @@
                                         "targetDir": {
                                           "type": "string",
                                           "minLength": 1,
-                                          "description": "Proposed relative directory under Workspace or _Review"
+                                          "description": "Workspace-relative destination; review=true marks _Review"
                                         },
                                         "targetName": {
                                           "description": "Optional sanitized destination filename",
@@ -14323,7 +14323,7 @@
                                   "targetDir": {
                                     "type": "string",
                                     "minLength": 1,
-                                    "description": "Proposed relative directory under Workspace or _Review"
+                                    "description": "Workspace-relative destination; review=true marks _Review"
                                   },
                                   "targetName": {
                                     "description": "Optional sanitized destination filename",
@@ -15233,7 +15233,7 @@
                                   "targetDir": {
                                     "type": "string",
                                     "minLength": 1,
-                                    "description": "Proposed relative directory under Workspace or _Review"
+                                    "description": "Workspace-relative destination; review=true marks _Review"
                                   },
                                   "targetName": {
                                     "description": "Optional sanitized destination filename",
@@ -16304,7 +16304,7 @@
                                       "targetDir": {
                                         "type": "string",
                                         "minLength": 1,
-                                        "description": "Proposed relative directory under Workspace or _Review"
+                                        "description": "Workspace-relative destination; review=true marks _Review"
                                       },
                                       "targetName": {
                                         "description": "Optional sanitized destination filename",
@@ -17084,7 +17084,7 @@
                                 "targetDir": {
                                   "type": "string",
                                   "minLength": 1,
-                                  "description": "Proposed relative directory under Workspace or _Review"
+                                  "description": "Workspace-relative destination; review=true marks _Review"
                                 },
                                 "targetName": {
                                   "description": "Optional sanitized destination filename",
@@ -18116,7 +18116,7 @@
                                       "targetDir": {
                                         "type": "string",
                                         "minLength": 1,
-                                        "description": "Proposed relative directory under Workspace or _Review"
+                                        "description": "Workspace-relative destination; review=true marks _Review"
                                       },
                                       "targetName": {
                                         "description": "Optional sanitized destination filename",
@@ -29700,14 +29700,14 @@
                                 },
                                 "newDirConfidenceThreshold": {
                                   "default": 0.9,
-                                  "description": "Confidence required before creating a proposed new subdirectory",
+                                  "description": "Confidence required before automatically creating a valid proposed new directory",
                                   "type": "number",
                                   "minimum": 0,
                                   "maximum": 1
                                 },
                                 "requireConfirmationForNewDirs": {
-                                  "default": true,
-                                  "description": "Park proposed new directories in _Review until approved once by the user",
+                                  "default": false,
+                                  "description": "Park new directories in _Review until approved; false auto-creates at the confidence bar",
                                   "type": "boolean"
                                 },
                                 "topLevelAllowlist": {
@@ -30659,14 +30659,14 @@
                                 },
                                 "newDirConfidenceThreshold": {
                                   "default": 0.9,
-                                  "description": "Confidence required before creating a proposed new subdirectory",
+                                  "description": "Confidence required before automatically creating a valid proposed new directory",
                                   "type": "number",
                                   "minimum": 0,
                                   "maximum": 1
                                 },
                                 "requireConfirmationForNewDirs": {
-                                  "default": true,
-                                  "description": "Park proposed new directories in _Review until approved once by the user",
+                                  "default": false,
+                                  "description": "Park new directories in _Review until approved; false auto-creates at the confidence bar",
                                   "type": "boolean"
                                 },
                                 "topLevelAllowlist": {
@@ -45890,14 +45890,14 @@
               },
               "newDirConfidenceThreshold": {
                 "default": 0.9,
-                "description": "Confidence required before creating a proposed new subdirectory",
+                "description": "Confidence required before automatically creating a valid proposed new directory",
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1
               },
               "requireConfirmationForNewDirs": {
-                "default": true,
-                "description": "Park proposed new directories in _Review until approved once by the user",
+                "default": false,
+                "description": "Park new directories in _Review until approved; false auto-creates at the confidence bar",
                 "type": "boolean"
               },
               "topLevelAllowlist": {
@@ -47506,7 +47506,7 @@
           "targetDir": {
             "type": "string",
             "minLength": 1,
-            "description": "Proposed relative directory under Workspace or _Review"
+            "description": "Workspace-relative destination; review=true marks _Review"
           },
           "targetName": {
             "description": "Optional sanitized destination filename",
@@ -49926,7 +49926,7 @@
                   "targetDir": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Proposed relative directory under Workspace or _Review"
+                    "description": "Workspace-relative destination; review=true marks _Review"
                   },
                   "targetName": {
                     "description": "Optional sanitized destination filename",
@@ -50815,7 +50815,7 @@
                     "targetDir": {
                       "type": "string",
                       "minLength": 1,
-                      "description": "Proposed relative directory under Workspace or _Review"
+                      "description": "Workspace-relative destination; review=true marks _Review"
                     },
                     "targetName": {
                       "description": "Optional sanitized destination filename",
@@ -52661,7 +52661,7 @@
                                 "targetDir": {
                                   "type": "string",
                                   "minLength": 1,
-                                  "description": "Proposed relative directory under Workspace or _Review"
+                                  "description": "Workspace-relative destination; review=true marks _Review"
                                 },
                                 "targetName": {
                                   "description": "Optional sanitized destination filename",

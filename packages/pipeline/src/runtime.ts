@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { PythonSidecarPool, type LoadedConfig, type RouterMode } from "@pifv/shared";
-import { FileExecutor, Ledger } from "@pifv/fs-guard";
+import { FileExecutor, Ledger, initSandbox } from "@pifv/fs-guard";
 import { MockRouter, PiRuntimeHost, type SemanticRouter } from "@pifv/pi-bridge";
 
 import { CacheGovernanceService } from "./cache-governance.js";
@@ -61,6 +61,15 @@ export async function createRuntime(
   options: RuntimeOptions = {},
 ): Promise<PipelineRuntime> {
   const mode = options.routerMode ?? config.agent.router.mode;
+  // Make every runtime start from the same usable skeleton. This is idempotent
+  // and covers callers that never ran `pifv init-sandbox`, which previously
+  // left Workspace empty and made the first Tier-2 route look like a new
+  // top-level domain.
+  await initSandbox(config.agent.sandbox.root, {
+    reviewDir: config.agent.sandbox.reviewDir,
+    trashDir: config.agent.sandbox.trashDir,
+    workspaceDir: config.agent.sandbox.workspaceDir,
+  });
   const ledger = await Ledger.open(config.paths.database, config.agent.database.driver);
 
   // Enabled sources are the processing boundary. Configured-but-disabled L2

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 
+import { DEFAULT_WORKSPACE_SKELETON } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { FsGuardError, FileExecutor, Ledger, assertInsideRoots, initSandbox } from "../src/index.js";
@@ -54,9 +55,14 @@ describe("fs-guard path sandbox", () => {
     );
   });
 
-  it("creates the four sandbox directories only", async () => {
+  it("creates the sandbox directories and the canonical Workspace skeleton", async () => {
     for (const name of ["_Inbox_Test", "_Review", "_Trash", "Workspace"]) {
       expect((await stat(path.join(root, name))).isDirectory()).toBe(true);
+    }
+    for (const relative of DEFAULT_WORKSPACE_SKELETON) {
+      expect((await stat(path.join(root, "Workspace", ...relative.split("/")))).isDirectory(), relative).toBe(
+        true,
+      );
     }
   });
 

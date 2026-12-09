@@ -360,13 +360,12 @@ export function areDirectoryNamesEquivalent(
 }
 
 /**
- * Directory Governance Gate for untrusted router output.
+ * Validates untrusted router output for workspace growth.
  *
- * Existing directories keep the normal confidence threshold. A proposed new
- * directory must be a second-level child of an existing allow-listed top-level
- * domain, use one canonical ASCII name, carry `isNewDir: true`, clear the
- * higher confidence bar, and (by default) wait for user confirmation in
- * `_Review`.
+ * Existing directories keep the normal confidence threshold. A new directory
+ * may be an allow-listed top-level or a second-level child. It must use one
+ * canonical ASCII name, carry `isNewDir: true`, and clear the higher confidence
+ * bar. `requireConfirmationForNewDirs` parks accepted growth in `_Review`.
  */
 export function evaluateDirectoryTarget(input: DirectoryGovernanceInput): DirectoryGovernanceResult {
   const targetDir = normalizeTargetDir(input.targetDir);
@@ -403,14 +402,23 @@ export function evaluateDirectoryTarget(input: DirectoryGovernanceInput): Direct
   const segments = targetDir.split("/");
   const workspaceDepth = workspaceDir.split("/").length;
   const depth = segments.length;
+  const relativeDepth = depth - workspaceDepth + 1;
   const expectedDepth = workspaceDepth + 2;
-  const topLevelName = segments[workspaceDepth];
+  const allowlist = new Set(input.policy.topLevelAllowlist.map((name) => name.toLowerCase()));
+  const requestedTopLevelName = segments[workspaceDepth] ?? "";
+  // Re-case an allow-listed top-level to its configured spelling.
+  const topLevelName =
+    input.policy.topLevelAllowlist.find(
+      (name) => name.toLowerCase() === requestedTopLevelName.toLowerCase(),
+    ) ?? requestedTopLevelName;
+  const isTopLevelRequest = depth === workspaceDepth + 1;
   const parentPath = segments.slice(0, workspaceDepth + 1).join("/");
-  const newName = segments[segments.length - 1] ?? "";
+  const newName = isTopLevelRequest ? topLevelName : (segments[depth - 1] ?? "");
   const parent = existingByPath.get(parentPath.toLowerCase());
-  // Preserve the requested path (apart from casing) even when it is too deep or
-  // misses an allow-listed parent, so the rejection reason is not misleading.
-  const actualParentPath = segments.slice(0, -1).join("/");
+  // Keep the requested path (apart from casing) even when it is rejected.
+  const canonicalSegments = [...segments];
+  if (canonicalSegments.length > workspaceDepth) canonicalSegments[workspaceDepth] = topLevelName;
+  const actualParentPath = canonicalSegments.slice(0, -1).join("/");
   const actualParent = existingByPath.get(actualParentPath.toLowerCase());
   const canonicalParent = actualParent ? normalizeTargetDir(actualParent.path) : actualParentPath;
   const canonicalTarget = actualParentPath && newName ? `${canonicalParent}/${newName}` : targetDir;
@@ -434,29 +442,22 @@ export function evaluateDirectoryTarget(input: DirectoryGovernanceInput): Direct
     if (!policyReasons.includes(reason)) policyReasons.push(reason);
   };
 
-  if (depth > input.policy.maxDepth) {
-    addStructural(`New directory depth ${depth} exceeds maxDepth ${input.policy.maxDepth}`);
+  if (relativeDepth > input.policy.maxDepth) {
+    addStructural(`New directory depth ${relativeDepth} exceeds maxDepth ${input.policy.maxDepth}`);
   }
-  if (depth !== expectedDepth) {
-    addStructural(
-      `New directories must be created as "${workspaceDir}/<ExistingTopLevel>/<NewName>" (depth ${expectedDepth})`,
-    );
+  if (depth > expectedDepth) {
+    const shape = `${workspaceDir}/<TopLevel>[/<NewName>]`;
+    addStructural(`New directories must match "${shape}" (depth ${expectedDepth})`);
   }
 
-  const allowlist = new Set(input.policy.topLevelAllowlist.map((name) => name.toLowerCase()));
   if (!topLevelName) {
     addStructural(`New directory "${targetDir}" has no top-level domain`);
-  } else {
-    if (!allowlist.has(topLevelName.toLowerCase())) {
-      addStructural(`Top-level domain "${topLevelName}" is not in directoryGovernance.topLevelAllowlist`);
-    }
-    if (!parent) {
-      addStructural(`Top-level parent "${parentPath}" does not exist yet`);
-    }
+  } else if (!allowlist.has(topLevelName.toLowerCase())) {
+    addStructural(`Top-level domain "${topLevelName}" is not in directoryGovernance.topLevelAllowlist`);
   }
+  // A missing allow-listed top-level is created with the child; others were rejected above.
 
-  // A second-level "Archive" next to an existing top-level "Archives" is the
-  // same split as "AI资料" next to "AI", just one level up.
+  // "Archive" next to an existing top-level "Archives" is the same split one level up.
   const existingTopLevels = input.existingDirs
     .map((directory) => normalizeTargetDir(directory.path))
     .filter((path) => path.toLowerCase().startsWith(`${workspaceDir.toLowerCase()}/`))
@@ -501,9 +502,7 @@ export function evaluateDirectoryTarget(input: DirectoryGovernanceInput): Direct
   }
 
   if (structuralReasons.length > 0) {
-    // Do not expose an invalid path as an approvable suggestion: `review
-    // approve` must never create a too-deep, off-allowlist or near-duplicate
-    // directory. The user can still choose a valid path with `review move`.
+    // Never expose an invalid path as an approvable suggestion.
     structuralReasons.push(`Requested new directory was rejected: ${canonicalTarget}`);
     return {
       targetDir: canonicalTarget,

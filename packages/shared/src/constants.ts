@@ -54,6 +54,31 @@ export const DEFAULT_CACHE_PROTECTED_PATH_PATTERNS = [
   "(?:^|[\\\\/])(?:\\.git|\\.svn)(?:[\\\\/]|$)",
 ];
 
+/**
+ * Canonical Workspace skeleton created on a cold start. Mirrors section 2 of
+ * config/taxonomy.md: standard second-level containers exist before the first
+ * file arrives, so the semantic router can reuse them instead of treating every
+ * first PDF or image as a new-directory proposal.
+ */
+export const DEFAULT_WORKSPACE_SKELETON = [
+  "Documents/Text",
+  "Documents/PDF",
+  "Documents/Office",
+  "Documents/Manuals",
+  "Media/Images",
+  "Media/Video",
+  "Media/Audio",
+  "Media/Subtitles",
+  "Archives",
+  "Software/Installers",
+  "Software/Portable",
+  "Design/Fonts",
+  "Code",
+  "Finance",
+  "Career",
+  "Personal",
+] as const;
+
 /** Top-level domains under which new workspace subdirectories may be created. */
 export const DEFAULT_DIRECTORY_TOP_LEVELS = [
   "Documents",

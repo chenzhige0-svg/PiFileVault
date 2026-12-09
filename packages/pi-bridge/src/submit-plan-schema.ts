@@ -4,7 +4,8 @@ export const SubmitPlanSchema = Type.Object({
   targetDir: Type.String({
     minLength: 1,
     maxLength: 400,
-    description: "Forward-slash relative destination directory, for example Workspace/Documents/PDF",
+    description:
+      "Forward-slash relative destination directory under Workspace, for example Workspace/Documents/PDF. A missing allow-listed top-level or a new second-level directory may be proposed.",
   }),
   targetName: Type.Optional(
     Type.String({

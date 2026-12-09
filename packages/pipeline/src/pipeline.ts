@@ -921,6 +921,7 @@ export class FilePipeline {
     return this.runWithFinalizeLock(async () => {
       const reasons = [...inputPlan.reasons];
       const workspaceDir = this.config.agent.sandbox.workspaceDir;
+      const reviewDir = this.config.agent.sandbox.reviewDir;
       let targetDir = normalizeTargetDir(inputPlan.targetDir);
       let isNewDir = inputPlan.isNewDir ?? false;
 
@@ -968,11 +969,16 @@ export class FilePipeline {
         reasons.push("index-only source: file stays in place; review and new-directory gates are skipped");
       } else if (!workspaceSafe) {
         review = true;
-        reasons.push(`Unsafe or non-workspace targetDir "${inputPlan.targetDir}" redirected to review`);
+        const targetsReviewDir = targetDir.toLowerCase() === normalizeTargetDir(reviewDir).toLowerCase();
+        reasons.push(
+          targetsReviewDir
+            ? `Model selected ${reviewDir} directly; no Workspace suggestion was recorded`
+            : `Unsafe or non-workspace targetDir "${inputPlan.targetDir}" redirected to review`,
+        );
       } else if (inputPlan.router !== "rule" && inputPlan.router !== "fallback") {
         // Directory Governance Gate: reuse existing directories at the normal
-        // threshold; new directories need structural and naming checks, a higher
-        // confidence bar, and (by default) one user confirmation in _Review.
+        // threshold; new directories need structural and naming checks and the
+        // higher confidence bar, plus one confirmation when configured.
         // This also validates a review plan's suggested target: `review approve`
         // must never create a path the gate would reject.
         const governance = evaluateDirectoryTarget({

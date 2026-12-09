@@ -10,84 +10,13 @@ import {
 } from "@pifv/shared";
 
 import type { RouterInput, SemanticRouter } from "./types.js";
-
-interface KeywordRule {
-  targetDir: string;
-  category: string;
-  confidence: number;
-  keywords: string[];
-  tags: string[];
-}
-
-const KEYWORD_RULES: KeywordRule[] = [
-  {
-    targetDir: "Workspace/Finance",
-    category: "Finance",
-    confidence: 0.94,
-    keywords: ["invoice", "receipt", "statement", "发票", "账单", "报销", "收据"],
-    tags: ["finance"],
-  },
-  {
-    targetDir: "Workspace/Career",
-    category: "Career",
-    confidence: 0.9,
-    keywords: ["resume", "curriculum vitae", "portfolio", "简历", "求职", "作品集"],
-    tags: ["career"],
-  },
-  {
-    targetDir: "Workspace/Personal",
-    category: "Personal",
-    confidence: 0.86,
-    keywords: ["passport", "id card", "medical record", "身份证", "护照", "病历", "户口"],
-    tags: ["personal", "sensitive"],
-  },
-  {
-    targetDir: "Workspace/Documents/Contracts",
-    category: "Documents/Contracts",
-    confidence: 0.88,
-    keywords: ["contract", "agreement", "non-disclosure", "nda", "合同", "协议", "甲方", "乙方"],
-    tags: ["contract", "legal"],
-  },
-  {
-    targetDir: "Workspace/Documents/Manuals",
-    category: "Documents/Manuals",
-    confidence: 0.88,
-    keywords: ["manual", "handbook", "user guide", "说明书", "手册", "教程"],
-    tags: ["manual"],
-  },
-  {
-    targetDir: "Workspace/Documents/Papers",
-    category: "Documents/Papers",
-    confidence: 0.86,
-    keywords: ["abstract", "arxiv", "doi:", "references", "et al.", "论文", "摘要", "参考文献"],
-    tags: ["paper", "research"],
-  },
-  {
-    targetDir: "Workspace/Media/Screenshots",
-    category: "Media/Screenshots",
-    confidence: 0.88,
-    keywords: ["screenshot", "screencap", "screen shot", "截图", "截屏"],
-    tags: ["screenshot"],
-  },
-];
-
-const EXISTING_DIR_SYNONYMS: Record<string, string[]> = {
-  invoices: ["invoice", "receipt", "billing", "发票", "收据", "报销"],
-  receipts: ["receipt", "invoice", "收据", "账单"],
-  contracts: ["contract", "agreement", "nda", "合同", "协议"],
-  agreements: ["contract", "agreement", "nda", "合同", "协议"],
-  papers: ["paper", "arxiv", "abstract", "thesis", "论文", "期刊"],
-  manuals: ["manual", "handbook", "guide", "说明书", "手册", "教程"],
-  notes: ["note", "memo", "minutes", "笔记", "备忘", "纪要"],
-  memos: ["note", "memo", "minutes", "备忘", "纪要"],
-  screenshots: ["screenshot", "screencap", "截图", "截屏"],
-  books: ["book", "ebook", "textbook", "书籍", "电子书", "教材"],
-  ebooks: ["book", "ebook", "textbook", "书籍", "电子书"],
-  tax: ["tax", "税务", "税单", "个税"],
-  reports: ["report", "summary", "quarterly", "annual", "报告", "汇报", "年报", "季报"],
-  resumes: ["resume", "cv", "curriculum vitae", "简历"],
-  images: ["image", "photo", "picture", "jpg", "png", "照片", "图片"],
-};
+import {
+  containsTerm,
+  directoryExists,
+  EXISTING_DIR_SYNONYMS,
+  KEYWORD_RULES,
+  NON_SEMANTIC_SUBDIR_TOKENS,
+} from "./mock-router-match.js";
 
 function findMatchingExistingSubdir(
   input: RouterInput,
@@ -108,16 +37,18 @@ function findMatchingExistingSubdir(
 
   for (const dir of candidates) {
     const leaf = (dir.path.split("/").at(-1) ?? "").toLowerCase();
-    const leafTokens = meaningfulFileNameTokens(leaf).map((t) => t.toLowerCase());
+    const leafTokens = meaningfulFileNameTokens(leaf)
+      .map((t) => t.toLowerCase())
+      .filter((token) => token !== ext.slice(1) && !NON_SEMANTIC_SUBDIR_TOKENS.has(token));
     let score = 0;
 
     for (const token of leafTokens) {
-      if (token.length >= 2 && (haystack.includes(token) || fileTokens.has(token))) {
+      if (token.length >= 2 && (containsTerm(haystack, token) || fileTokens.has(token))) {
         score += 10;
       }
       const synonyms = EXISTING_DIR_SYNONYMS[token] ?? [];
       for (const syn of synonyms) {
-        if (haystack.includes(syn)) {
+        if (containsTerm(haystack, syn)) {
           score += 8;
           break;
         }
@@ -148,7 +79,8 @@ function findMatchingExistingSubdir(
 
 const CODE_MANIFESTS =
   /(^|\/)(package\.json|pyproject\.toml|cargo\.toml|go\.mod|requirements\.txt|pom\.xml|build\.gradle)$/i;
-const CODE_SOURCE = /\.(ts|tsx|js|jsx|py|rs|go|java|kt|c|cpp|cs|rb|php)$/i;
+const CODE_SOURCE =
+  /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rs|go|java|kt|kts|c|h|cpp|hpp|cs|rb|php|sh|ps1|sql)$/i;
 
 /**
  * Flattens small metadata values into text the keyword matcher can see. Binary
@@ -422,6 +354,22 @@ export class MockRouter implements SemanticRouter {
       };
     }
 
+    const extension = profile.ext.toLowerCase();
+    // Source files are unambiguously code. This runs before existing-directory
+    // reuse: a .ts file whose content mentions "video" must not be absorbed by
+    // Workspace/Media/Video.
+    if (profile.entryType !== "directory" && CODE_SOURCE.test(profile.name)) {
+      return this.plan(
+        input,
+        "Workspace/Code",
+        "Code",
+        0.86,
+        ["Source code extension"],
+        ["code"],
+        targetName,
+      );
+    }
+
     const evidence =
       `${profile.name} ${profile.textPreview} ${metadataEvidence(profile.metadata).join(" ")} ${sourceContextEvidence(profile.sourceContext).join(" ")}`.toLowerCase();
     const haystack = evidence;
@@ -429,7 +377,7 @@ export class MockRouter implements SemanticRouter {
     const existingSubdir = findMatchingExistingSubdir(input, haystack, profile);
     if (existingSubdir) {
       return this.plan(
-        profile.path,
+        input,
         existingSubdir,
         categoryFromTargetDir(existingSubdir),
         0.89,
@@ -440,12 +388,12 @@ export class MockRouter implements SemanticRouter {
     }
 
     for (const rule of KEYWORD_RULES) {
-      const keyword = rule.keywords.find((entry) => haystack.includes(entry.toLowerCase()));
+      const keyword = rule.keywords.find((entry) => containsTerm(haystack, entry));
       if (keyword) {
         // When the target top-level or subdir exists vs doesn't, keep top-level allowlisted targets
         // immediately usable on fresh workspaces while allowing confirmed subdir growth.
         return this.plan(
-          profile.path,
+          input,
           rule.targetDir,
           rule.category,
           rule.confidence,
@@ -468,7 +416,7 @@ export class MockRouter implements SemanticRouter {
     const codeEntries = entries.filter((entry) => CODE_MANIFESTS.test(entry) || CODE_SOURCE.test(entry));
     if (codeEntries.length >= 2 || entries.some((entry) => CODE_MANIFESTS.test(entry))) {
       return this.plan(
-        profile.path,
+        input,
         "Workspace/Code",
         "Code",
         0.86,
@@ -480,7 +428,6 @@ export class MockRouter implements SemanticRouter {
       );
     }
 
-    const extension = profile.ext.toLowerCase();
     if (profile.entryType === "directory") {
       const markers = Array.isArray(profile.metadata.projectMarkers)
         ? profile.metadata.projectMarkers.filter((entry): entry is string => typeof entry === "string")
@@ -490,7 +437,7 @@ export class MockRouter implements SemanticRouter {
         /\b(src|tsconfig|package\.json|pyproject\.toml|cargo\.toml)\b/i.test(haystack)
       ) {
         return this.plan(
-          profile.path,
+          input,
           "Workspace/Code",
           "Code",
           0.85,
@@ -505,7 +452,7 @@ export class MockRouter implements SemanticRouter {
           : {};
       if (Number(exts[".exe"] ?? 0) > 0 || Number(exts[".msi"] ?? 0) > 0 || Number(exts[".dll"] ?? 0) > 0) {
         return this.plan(
-          profile.path,
+          input,
           "Workspace/Software/Portable",
           "Software/Portable",
           0.84,
@@ -522,7 +469,7 @@ export class MockRouter implements SemanticRouter {
         0
       ) {
         return this.plan(
-          profile.path,
+          input,
           "Workspace/Media",
           "Media",
           0.8,
@@ -539,7 +486,7 @@ export class MockRouter implements SemanticRouter {
         0
       ) {
         return this.plan(
-          profile.path,
+          input,
           "Workspace/Documents",
           "Documents",
           0.8,
@@ -551,7 +498,7 @@ export class MockRouter implements SemanticRouter {
     }
     if (CODE_EXTENSIONS.has(extension)) {
       return this.plan(
-        profile.path,
+        input,
         "Workspace/Code",
         "Code",
         0.84,
@@ -564,7 +511,7 @@ export class MockRouter implements SemanticRouter {
     const group = extensionGroup(extension);
     if (group) {
       return this.plan(
-        profile.path,
+        input,
         group.targetDir,
         group.category,
         group.confidence,
@@ -576,7 +523,7 @@ export class MockRouter implements SemanticRouter {
 
     if (extension === ".exe") {
       return this.plan(
-        profile.path,
+        input,
         "Workspace/Software/Portable",
         "Software/Portable",
         0.78,
@@ -592,7 +539,7 @@ export class MockRouter implements SemanticRouter {
     const mimePrefix = profile.mime.split("/")[0];
     if (mimePrefix === "text") {
       return this.plan(
-        profile.path,
+        input,
         "Workspace/Documents/Text",
         "Documents/Text",
         0.72,
@@ -603,7 +550,7 @@ export class MockRouter implements SemanticRouter {
     }
 
     return this.plan(
-      profile.path,
+      input,
       "Workspace/Unsorted",
       "Unsorted",
       0.3,
@@ -652,6 +599,7 @@ export class MockRouter implements SemanticRouter {
       targetDir: chosen.correctedDir,
       category: chosen.category ?? categoryFromTargetDir(chosen.correctedDir),
       confidence: 0.82,
+      isNewDir: !directoryExists(input, chosen.correctedDir),
       strategy: "move",
       reasons: [`Matched a recent ${chosen.kind} correction${chosen.reason ? `: ${chosen.reason}` : ""}`],
       tags: chosen.tags ?? [],
@@ -661,7 +609,7 @@ export class MockRouter implements SemanticRouter {
   }
 
   private plan(
-    sourcePath: string,
+    input: RouterInput,
     targetDir: string,
     category: string,
     confidence: number,
@@ -670,11 +618,12 @@ export class MockRouter implements SemanticRouter {
     targetName?: string,
   ): ActionPlan {
     return {
-      sourcePath,
+      sourcePath: input.profile.path,
       targetDir,
       ...(targetName ? { targetName } : {}),
       category,
       confidence,
+      isNewDir: !directoryExists(input, targetDir),
       strategy: "move",
       reasons: targetName ? [...reasons, "source context supplied a stable targetName"] : reasons,
       tags,

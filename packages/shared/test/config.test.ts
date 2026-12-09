@@ -121,7 +121,7 @@ describe("source depth safety", () => {
       enabled: true,
       maxDepth: 3,
       newDirConfidenceThreshold: 0.9,
-      requireConfirmationForNewDirs: true,
+      requireConfirmationForNewDirs: false,
     });
     expect(config.agent.directoryGovernance.topLevelAllowlist).toContain("Documents");
     expect(config.agent.cacheGovernance).toMatchObject({

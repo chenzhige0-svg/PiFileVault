@@ -40,35 +40,9 @@ export async function createTestEnvironment(
   const sandboxRoot = path.join(tempDir, "sandbox");
   const sourceRoot = path.join(sandboxRoot, "_Inbox_Test");
   await mkdir(tempDir, { recursive: true });
+  // initSandbox now creates the shipped taxonomy skeleton, so tests exercise
+  // the same cold-start path as a real vault instead of pre-seeding folders.
   await initSandbox(sandboxRoot);
-
-  // Mirror the shipped taxonomy so normal Tier-2 routes reuse existing
-  // directories instead of being treated as new-directory proposals.
-  const workspaceDirs = [
-    "Documents",
-    "Documents/Text",
-    "Documents/PDF",
-    "Documents/Office",
-    "Documents/Manuals",
-    "Media",
-    "Media/Images",
-    "Media/Video",
-    "Media/Audio",
-    "Media/Subtitles",
-    "Archives",
-    "Software",
-    "Software/Installers",
-    "Software/Portable",
-    "Design",
-    "Design/Fonts",
-    "Code",
-    "Finance",
-    "Career",
-    "Personal",
-  ];
-  for (const relative of workspaceDirs) {
-    await mkdir(path.join(sandboxRoot, "Workspace", relative), { recursive: true });
-  }
 
   const source: SourcePolicy = {
     id: "test-source",

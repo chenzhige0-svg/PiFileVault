@@ -379,7 +379,7 @@ registerWorkflowCommands(program, (command) => loadConfig(asGlobal(command)));
 
 program
   .command("init-sandbox")
-  .description("create _Inbox_Test, _Review, _Trash and Workspace inside the sandbox")
+  .description("create _Inbox_Test, _Review, _Trash, Workspace and the canonical Workspace skeleton")
   .action(async (_local, command: Command) => {
     const options = asGlobal(command);
     const config = await loadConfig(options);

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { isInsideRoot } from "@pifv/shared";
+import { DEFAULT_WORKSPACE_SKELETON, isInsideRoot, isSafeRelativePath } from "@pifv/shared";
 
 import { errorCode, FsGuardError } from "./errors.js";
 
@@ -152,13 +152,28 @@ export interface SandboxInitResult {
   created: string[];
 }
 
+export interface SandboxInitOptions {
+  inboxDir?: string;
+  reviewDir?: string;
+  trashDir?: string;
+  workspaceDir?: string;
+  /**
+   * Workspace-relative directories created on a cold start. Defaults to the
+   * canonical taxonomy skeleton (Documents/PDF, Media/Images, ...). Pass an
+   * empty array to create only the Workspace root.
+   */
+  workspaceDirs?: readonly string[];
+}
+
 /**
  * Creates the only directories the agent is allowed to use. Rejects drive
- * roots, the user profile and standard personal folders outright.
+ * roots, the user profile and standard personal folders outright. The
+ * canonical Workspace skeleton is created as well, so a fresh sandbox is
+ * immediately usable instead of only containing an empty Workspace.
  */
 export async function initSandbox(
   root: string,
-  options: { inboxDir?: string; reviewDir?: string; trashDir?: string; workspaceDir?: string } = {},
+  options: SandboxInitOptions = {},
 ): Promise<SandboxInitResult> {
   if (!path.isAbsolute(root)) {
     throw new FsGuardError("INVALID_PATH", `Sandbox root must be absolute: ${root}`);
@@ -173,8 +188,24 @@ export async function initSandbox(
     workspace: path.join(resolved, options.workspaceDir ?? "Workspace"),
   };
 
+  const workspaceDirs = options.workspaceDirs ?? DEFAULT_WORKSPACE_SKELETON;
+  for (const relative of workspaceDirs) {
+    if (!isSafeRelativePath(relative)) {
+      throw new FsGuardError(
+        "INVALID_PATH",
+        `Workspace directory must be a safe relative path: ${relative}`,
+        {
+          value: relative,
+        },
+      );
+    }
+  }
+  const workspaceChildren = workspaceDirs.map((relative) =>
+    path.join(dirs.workspace, ...relative.replace(/\\/g, "/").split("/")),
+  );
+
   const created: string[] = [];
-  for (const directory of [resolved, ...Object.values(dirs)]) {
+  for (const directory of [resolved, ...Object.values(dirs), ...workspaceChildren]) {
     if (!existsSync(directory)) {
       await mkdir(directory, { recursive: true });
       created.push(directory);
