@@ -24,8 +24,8 @@ const PRESETS: Record<string, AdapterPreset> = {
     defaultStrategy: "copy",
     defaultRole: "mixed",
     // 3.x: <root>/<account>/FileStorage/File/YYYY-MM/file
-    // 4.x: <root>/<account>/msg/file/YYYY-MM/file
-    defaultMaxDepth: 5,
+    // 4.x: <root>/<account>/msg/file/YYYY-MM/<project>/<sub>/file
+    defaultMaxDepth: 6,
   },
   "wechat-stub": {
     defaultStrategy: "copy",
@@ -90,6 +90,40 @@ const PRESETS: Record<string, AdapterPreset> = {
     forcedStrategy: "index-only",
     defaultRole: "asset",
     defaultMaxDepth: 6,
+  },
+  wps: {
+    defaultStrategy: "copy",
+    defaultRole: "mixed",
+    // office6/backup/<date>, WPS Cloud Files/<team> and KingsoftData trees.
+    defaultMaxDepth: 6,
+  },
+  kingsoft: {
+    defaultStrategy: "copy",
+    defaultRole: "mixed",
+    defaultMaxDepth: 6,
+  },
+  readest: {
+    defaultStrategy: "index-only",
+    forcedStrategy: "index-only",
+    defaultRole: "asset",
+    // Readest/Books/<32-hex-book-key>/<book>.
+    defaultMaxDepth: 6,
+  },
+  "media-downloader": {
+    defaultStrategy: "lifecycle-archive",
+    defaultRole: "asset",
+    // <platform>/<channel>/<title>.mp4 plus sidecars.
+    defaultMaxDepth: 5,
+  },
+  "yt-dlp": {
+    defaultStrategy: "lifecycle-archive",
+    defaultRole: "asset",
+    defaultMaxDepth: 5,
+  },
+  stacher: {
+    defaultStrategy: "lifecycle-archive",
+    defaultRole: "asset",
+    defaultMaxDepth: 5,
   },
   "app-export": {
     defaultStrategy: "copy",

@@ -15,6 +15,11 @@ const SOFTWARE_ROOTS: Array<{ pattern: RegExp; software: string }> = [
   { pattern: /(?:^|[\\/])slack(?:[\\/]|$)/i, software: "Slack" },
   { pattern: /(?:^|[\\/])teams(?:[\\/]|$)/i, software: "Teams" },
   { pattern: /(?:^|[\\/])spotify(?:[\\/]|$)/i, software: "Spotify" },
+  { pattern: /(?:^|[\\/])(?:quark|夸克)(?:[\\/]|$)/i, software: "Quark" },
+  {
+    pattern: /(?:^|[\\/])(?:com\.bilingify\.readest|readest)(?:[\\/]|$)/i,
+    software: "Readest",
+  },
 ];
 
 const GENERIC_CACHE_ROOTS = new Set([
@@ -76,16 +81,21 @@ export class CacheStoreAdapter extends BaseSourceAdapter {
           ".tmp",
           ".part",
           ".crdownload",
+          ".mmkv",
+          ".kvdb",
+          ".cookies",
+          ".pem",
         ],
-        ignoreNamePatterns: ["^~\\$", "^\\.", "^desktop\\.ini$", "^thumbs\\.db$"],
+        ignoreNamePatterns: ["^~\\$", "^\\.", "^desktop\\.ini$", "^thumbs\\.db$", "cookies?"],
         ignoreDirNames: ["system volume information", "$recycle.bin"],
+        cacheDirNames: ["ebwebview", "cover-thumbnails", "page-thumbnails", "offlinelog", "cache"],
       },
     );
   }
 
   override async extractContext(filePath: string): Promise<SourceContext> {
     const context = await super.extractContext(filePath);
-    const software = context.software ?? inferCacheSoftware(this.policy);
+    const software = inferCacheSoftware(this.policy) ?? context.software;
     return {
       ...context,
       ...(software ? { software } : {}),

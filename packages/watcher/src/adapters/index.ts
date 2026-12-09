@@ -9,10 +9,13 @@ import { DingTalkAdapter } from "./dingtalk.js";
 import { FeishuAdapter } from "./feishu.js";
 import { GenericDownloadAdapter } from "./generic-download.js";
 import { KnowledgeVaultAdapter } from "./knowledge-vault.js";
+import { MediaDownloaderAdapter } from "./media-downloader.js";
 import { QQAdapter } from "./qq.js";
+import { ReadestAdapter } from "./readest.js";
 import { ReaderAdapter } from "./reader.js";
 import { DeclarativeThirdPartyAdapter } from "./third-party-base.js";
 import { WeChatAdapter, WeChatStubAdapter } from "./wechat.js";
+import { WpsAdapter } from "./wps.js";
 
 export * from "./base.js";
 export * from "./app-export.js";
@@ -24,12 +27,15 @@ export * from "./entry.js";
 export * from "./feishu.js";
 export * from "./generic-download.js";
 export * from "./knowledge-vault.js";
+export * from "./media-downloader.js";
 export * from "./messenger-base.js";
 export * from "./qq.js";
+export * from "./readest.js";
 export * from "./reader.js";
 export * from "./third-party-base.js";
 export * from "./wechat.js";
 export * from "./wechat-stub.js";
+export * from "./wps.js";
 
 export type AdapterFactory = (policy: SourcePolicy) => SourceAdapter;
 
@@ -47,6 +53,12 @@ const adapterRegistry = new Map<string, AdapterFactory>([
   ["readwise", (policy) => new ReaderAdapter(policy)],
   ["zotero-reader", (policy) => new ReaderAdapter(policy)],
   ["knowledge-vault", (policy) => new KnowledgeVaultAdapter(policy)],
+  ["readest", (policy) => new ReadestAdapter(policy)],
+  ["wps", (policy) => new WpsAdapter(policy)],
+  ["kingsoft", (policy) => new WpsAdapter(policy)],
+  ["media-downloader", (policy) => new MediaDownloaderAdapter(policy)],
+  ["yt-dlp", (policy) => new MediaDownloaderAdapter(policy)],
+  ["stacher", (policy) => new MediaDownloaderAdapter(policy)],
   ["app-export", (policy) => new AppExportAdapter(policy)],
   ["cache-store", (policy) => new CacheStoreAdapter(policy)],
   ["declarative", (policy) => new DeclarativeThirdPartyAdapter(policy)],

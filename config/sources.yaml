@@ -243,3 +243,83 @@ sources:
     root: 'D:\PiFileVault\_Fixtures\cache-store'
     strategy: index-only
     maxDepth: 8
+
+  # L2 (first batch): local WeChat 4.x account tree from the environment.
+  # Disabled by default; point the env var at a *copy* of the account tree,
+  # never at the live cache. `msg/file/YYYY-MM/<project>/<sub>/<file>` is an
+  # asset; attach/video/image/head_imgs are cache; databases, mmkv/kvdb,
+  # login/sqlite/migrate and CRC/material indexes are protected.
+  - id: l2-wechat-local
+    kind: l2
+    enabled: false
+    adapter: wechat
+    software: WeChat
+    role: mixed
+    root: "%PIFV_WECHAT_ROOT%"
+    strategy: copy
+    maxDepth: 6
+
+  # L2 (first batch): WPS Office local backup and cloud documents.
+  # office6/backup, WPS Cloud Files and KingsoftData documents are assets;
+  # offline logs/photo caches are cache; SDK/account/userdata is protected.
+  - id: l2-wps
+    kind: l2
+    enabled: false
+    adapter: wps
+    software: WPS Office
+    root: "%PIFV_WPS_ROOT%"
+    # strategy/role/maxDepth default to copy/mixed/6.
+
+  # L2 (first batch): Readest ebook library. Index-only is forced: the book
+  # library is never copied, moved or renamed. Covers/thumbnails/EBWebView are
+  # skipped; book metadata JSON is bounded and redacted.
+  - id: l2-readest
+    kind: l2
+    enabled: false
+    adapter: readest
+    software: Readest
+    role: asset
+    root: "%PIFV_READEST_ROOT%"
+    strategy: index-only
+    maxDepth: 6
+
+  # L2 (first batch): Windows Snipping Tool / Xbox Game Bar captures.
+  - id: l2-screenshots
+    kind: l2
+    enabled: false
+    adapter: app-export
+    software: Windows Screenshots
+    role: asset
+    root: "%PIFV_SCREENSHOTS_ROOT%"
+    strategy: copy
+    maxDepth: 4
+
+  # L2 (first batch): yt-dlp / Stacher download trees. Platform folders are
+  # the project clue; cookies/archive/config/partial downloads are protected.
+  - id: l2-media-downloads
+    kind: l2
+    enabled: false
+    adapter: media-downloader
+    software: Media Downloader
+    root: "%PIFV_MEDIA_DOWNLOAD_ROOT%"
+    # strategy/role/maxDepth default to lifecycle-archive/asset/5.
+
+  # L2 (first batch): browser / Electron / cloud-client caches, including
+  # Quark and Readest's EBWebView thumbnails. Audit-only: never archived.
+  - id: l2-browser-cache
+    kind: l2
+    enabled: false
+    adapter: cache-store
+    role: cache
+    root: "%PIFV_BROWSER_CACHE_ROOT%"
+    strategy: index-only
+
+  # L2 (first batch): OneDrive local sync root. Personal Vault shortcuts,
+  # `.849C*` sync markers and other `.lnk` files are protected.
+  - id: l2-onedrive
+    kind: l2
+    enabled: false
+    adapter: cloud-drive
+    software: OneDrive
+    root: "%PIFV_ONEDRIVE_ROOT%"
+    # strategy defaults to lifecycle-archive; role defaults to asset.

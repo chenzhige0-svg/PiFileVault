@@ -40,6 +40,9 @@ const GENERIC_EXPORT_SEGMENTS = new Set([
 ]);
 
 const APP_MARKERS: Array<{ pattern: RegExp; software: string }> = [
+  { pattern: /(?:^|[\\/])screen recordings(?:[\\/]|$)/i, software: "Screen Recordings" },
+  { pattern: /(?:^|[\\/])screenshots?(?:[\\/]|$)/i, software: "Windows Screenshots" },
+  { pattern: /(?:^|[\\/])captures?(?:[\\/]|$)/i, software: "Screen Captures" },
   { pattern: /(?:^|[\\/])snipaste(?:[\\/]|$)/i, software: "Snipaste" },
   { pattern: /(?:^|[\\/])obs(?:-studio)?(?:[\\/]|$)/i, software: "OBS" },
   { pattern: /(?:^|[\\/])(?:jianying|jianyingpro|剪映)(?:[\\/]|$)/i, software: "Jianying" },
@@ -56,6 +59,8 @@ const APP_MARKERS: Array<{ pattern: RegExp; software: string }> = [
 
 const DATE_SEGMENT = /^(?:19|20)\d{2}(?:[-_.]\d{1,2}){0,2}$/;
 const OPAQUE_SEGMENT = /^[0-9a-f]{16,}$/i;
+const LOW_INFORMATION_NAME =
+  /^(?:screenshot|screen[\s_-]*shot|capture|recording|录屏|截图|未命名|untitled|img|dsc|vid)[\s_\-.()0-9]*$/i;
 
 const GENERIC_EXPORT_ROOTS = new Set([
   "app-export",
@@ -138,7 +143,7 @@ export class AppExportAdapter extends BaseSourceAdapter {
           ".ini",
           ".lock",
         ],
-        ignoreNamePatterns: ["^~\\$", "^\\."],
+        ignoreNamePatterns: ["^~\\$", "^\\.", "^thumbs\\.db$", "^desktop\\.ini$"],
         ignoreDirNames: [
           "cache",
           "caches",
@@ -161,11 +166,13 @@ export class AppExportAdapter extends BaseSourceAdapter {
     const context = await super.extractContext(filePath);
     const software = appExportSoftware(this.policy, filePath);
     const project = appExportProject(this.policy.root, filePath);
+    const lowInformation = LOW_INFORMATION_NAME.test(path.basename(filePath, path.extname(filePath)));
     const hints = [
       ...(context.hints ?? []),
       "app-export",
       ...(software ? [`app-software:${software}`] : []),
       ...(project ? [`project:${project}`] : []),
+      ...(lowInformation ? ["app-export:low-information-name"] : []),
     ];
     return {
       ...context,

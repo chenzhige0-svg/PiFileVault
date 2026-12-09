@@ -14,6 +14,9 @@ const SOFTWARE: [RegExp, string][] = [
   [/dingtalk|钉钉/i, "DingTalk"],
   [/feishu|飞书|\blark\b/i, "Feishu"],
   [/^(?:qq|nt_qq)(?:$|[ ._-])/i, "QQ"],
+  [/\bwps\b|kingsoft|office6/i, "WPS Office"],
+  [/readest|bilingify/i, "Readest"],
+  [/yt-dlp|stacher|media-download/i, "Media Downloader"],
 ];
 
 export async function checkSourceDirectory(config: LoadedConfig, root: string, id?: string): Promise<string> {

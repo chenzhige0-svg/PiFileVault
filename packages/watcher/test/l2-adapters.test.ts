@@ -36,7 +36,7 @@ describe("L2 adapter presets", () => {
 
   it("gives each named adapter its safe default strategy, role and depth", () => {
     const wechat = SourcePolicySchema.parse({ ...base, id: "wechat", adapter: "wechat" });
-    expect(wechat).toMatchObject({ strategy: "copy", role: "mixed", maxDepth: 5 });
+    expect(wechat).toMatchObject({ strategy: "copy", role: "mixed", maxDepth: 6 });
 
     const cloud = SourcePolicySchema.parse({ ...base, id: "cloud", adapter: "cloud-drive" });
     expect(cloud).toMatchObject({ strategy: "lifecycle-archive", role: "asset", maxDepth: 6 });

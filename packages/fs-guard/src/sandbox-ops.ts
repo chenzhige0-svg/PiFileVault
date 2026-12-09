@@ -1,9 +1,11 @@
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, lstat, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { isInsideRoot } from "@pifv/shared";
+import { isInsideRoot, isSafeRelativePath } from "@pifv/shared";
 
 import { FsGuardError } from "./errors.js";
+import { sha256File } from "./hash.js";
 import { assertInsideRoots, assertNoSymlinkEscape, pathExists } from "./paths.js";
 
 export interface TrashObservationManifestInput {
@@ -93,4 +95,58 @@ export async function writeSandboxFixtureTree(input: WriteSandboxFixtureTreeInpu
     written.push(filePath);
   }
   return written;
+}
+
+export interface CopyReadOnlyFileInput {
+  sandboxRoot: string;
+  /** Mirror root inside the sandbox, e.g. `<run>/mirror/wechat`. */
+  destinationRoot: string;
+  /** Existing user file. It is opened read-only and never changed. */
+  sourcePath: string;
+  /** Local dirs are not glob-safe, so the caller passes a validated relative path. */
+  relativePath: string;
+}
+
+export interface CopyReadOnlyFileResult {
+  destination: string;
+  size: number;
+  mtimeMs: number;
+  sha256: string;
+}
+
+/**
+ * One-way sampling copy: reads a regular user file, writes it below the
+ * sandbox mirror root, preserves mtime and returns the destination hash. The
+ * source is never renamed, deleted or written. Symlinks are rejected so a
+ * junction cannot smuggle another tree into the mirror.
+ */
+export async function copyReadOnlyFile(input: CopyReadOnlyFileInput): Promise<CopyReadOnlyFileResult> {
+  const sandboxRoot = path.resolve(input.sandboxRoot);
+  const destinationRoot = assertInsideRoots(input.destinationRoot, [sandboxRoot], "destinationRoot");
+  const relative = input.relativePath.replace(/\\/g, "/");
+  if (!isSafeRelativePath(relative)) {
+    throw new FsGuardError("INVALID_PATH", `Unsafe mirror relative path: ${input.relativePath}`);
+  }
+  const source = path.resolve(input.sourcePath);
+  const info = await lstat(source);
+  if (!info.isFile() || info.isSymbolicLink()) {
+    throw new FsGuardError("INVALID_PATH", `Sampling source is not a regular file: ${source}`);
+  }
+  const destination = assertInsideRoots(
+    path.join(destinationRoot, relative),
+    [destinationRoot],
+    "mirrorFile",
+  );
+  await assertNoSymlinkEscape(destinationRoot, sandboxRoot);
+  await mkdir(path.dirname(destination), { recursive: true });
+  await assertNoSymlinkEscape(path.dirname(destination), sandboxRoot);
+  await copyFile(source, destination, constants.COPYFILE_EXCL);
+  const mtime = new Date(info.mtimeMs);
+  await utimes(destination, mtime, mtime);
+  return {
+    destination,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    sha256: await sha256File(destination),
+  };
 }

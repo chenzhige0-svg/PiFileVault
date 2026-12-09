@@ -44,6 +44,8 @@ export interface ScanOutcome {
   reason?: string;
   result?: PipelineResult;
   error?: string;
+  /** Wall-clock processing time for this entry, measured by scanDirectory. */
+  durationMs?: number;
 }
 
 export interface ScanDiscoverySummary {
@@ -280,10 +282,11 @@ export async function scanDirectory(
       if (options.signal?.aborted) return undefined;
 
       const file = item.path;
+      const startedAt = Date.now();
       let outcome: ScanOutcome;
 
       if (item.entryType === "file" && options.hooks?.shouldIgnore?.(file, source)) {
-        outcome = { file, status: "ignored", reason: "adapter filter" };
+        outcome = { file, status: "ignored", reason: "adapter filter", durationMs: Date.now() - startedAt };
       } else {
         try {
           const stable = options.hooks?.waitForEntryStable
@@ -319,6 +322,7 @@ export async function scanDirectory(
               result.status === "skipped" ? "skipped" : result.status === "planned" ? "planned" : "applied",
             ...(result.status === "skipped" ? { reason: result.reason } : {}),
             result,
+            durationMs: Date.now() - startedAt,
           };
         } catch (error) {
           if (options.signal?.aborted) return undefined;
@@ -326,6 +330,7 @@ export async function scanDirectory(
             file,
             status: "failed",
             error: error instanceof Error ? error.message : String(error),
+            durationMs: Date.now() - startedAt,
           };
         }
       }

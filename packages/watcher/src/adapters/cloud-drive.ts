@@ -115,6 +115,10 @@ export class CloudDriveAdapter extends BaseSourceAdapter {
           ".*\\.baiduyun\\.p\\.downloading$",
           ".*\\.qkdownload$",
           ".*\\.downloading$",
+          // OneDrive sync internals and shortcuts are never user documents.
+          "^Personal Vault.*\\.lnk$",
+          ".*\\.lnk$",
+          "^\\.849C",
         ],
         ignoreDirNames: [
           "$recycle.bin",

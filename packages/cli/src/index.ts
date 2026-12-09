@@ -22,7 +22,6 @@ import { FsGuardError, Ledger, closeWindowsHelper, initSandbox, testFileLocked }
 import type { RouterStats } from "@pifv/pi-bridge";
 import { createServerHost, DEFAULT_CORS_ORIGINS, startServer } from "@pifv/server";
 import {
-  createL2Fixtures,
   createRuntime,
   scanDirectory,
   type CacheAuditReport,
@@ -47,6 +46,7 @@ import {
 import { Command } from "commander";
 
 import { buildCopilotLaunch, runCopilot } from "./copilot.js";
+import { registerL2Commands } from "./l2-commands.js";
 import { startMaintenanceLoops } from "./maintenance-loop.js";
 import { registerWorkflowCommands } from "./workflow-commands.js";
 
@@ -376,6 +376,12 @@ program
   .option("--json", "machine-readable output", false);
 
 registerWorkflowCommands(program, (command) => loadConfig(asGlobal(command)));
+registerL2Commands(program, {
+  configFor: (command) => loadConfig(asGlobal(command)),
+  globals: (command) => asGlobal(command),
+  routerMode,
+  print: output,
+});
 
 program
   .command("init-sandbox")
@@ -1044,56 +1050,6 @@ cache
     } finally {
       await runtime.close();
     }
-  });
-
-const l2 = program.command("l2").description("L2 cache rehearsal and diagnostics");
-
-l2.command("init-fixtures")
-  .description("create a safe WeChat-shaped cache fixture below <sandbox>/_Fixtures")
-  .option("--target <name>", "fixture directory below _Fixtures", "wechat")
-  .option("--force", "remove and recreate the fixture directory", false)
-  .action(async (local: { target: string; force: boolean }, command: Command) => {
-    const options = asGlobal(command);
-    const config = await loadConfig(options);
-    const result = await createL2Fixtures({
-      sandboxRoot: config.agent.sandbox.root,
-      target: local.target,
-      ...(local.force ? { force: true } : {}),
-    });
-    const match = config.sources.sources.find(
-      (source) =>
-        source.kind === "l2" &&
-        (process.platform === "win32"
-          ? path.resolve(source.root).toLowerCase() === path.resolve(result.root).toLowerCase()
-          : path.resolve(source.root) === path.resolve(result.root)),
-    );
-    const auditCommand = match
-      ? `pifv cache audit --source ${match.id} --include-entries`
-      : "pifv cache audit --include-entries";
-    const stageCommand = match
-      ? `pifv cache stage --source ${match.id} --dry-run`
-      : "pifv cache stage --dry-run";
-    output(
-      {
-        ...result,
-        sourceId: match?.id,
-        auditCommand,
-        stageCommand,
-      },
-      options.json ?? false,
-      () => {
-        console.log(`Created ${result.files.length} fixture file(s) in ${result.root}`);
-        console.log(
-          `  hot=${result.hotFiles.length} cold=${result.coldFiles.length} protected=${result.protectedFiles.length}`,
-        );
-        console.log("Nothing outside this fixture directory was touched.");
-        console.log(`\nAudit the rehearsal tree:\n  ${auditCommand}`);
-        console.log(`Dry-run the staged cleanup:\n  ${stageCommand}`);
-        if (!match) {
-          console.log("No configured L2 source points at this directory; add one in config/sources.yaml.");
-        }
-      },
-    );
   });
 
 program
