@@ -72,6 +72,7 @@ import type { z } from "zod";
 
 import { registerCacheRoutes } from "./cache-routes.js";
 import { mapError, ServerError } from "./errors.js";
+import { registerEventRoutes } from "./event-routes.js";
 import type { ServerHost } from "./host.js";
 import { ok, parseBody } from "./http-body.js";
 import { applyStoredPlan, createPlan } from "./plans.js";
@@ -92,12 +93,23 @@ type AppEnv = {
 
 export type { AppEnv };
 
-const DEFAULT_CORS_ORIGINS = [
+/**
+ * Vite dev server (5173) and preview server (4173). Keep these ports pinned in
+ * the web app; when another port is intentional, pass it through
+ * `--cors-origin` instead of widening the loopback origin check.
+ */
+export const DEFAULT_CORS_ORIGINS = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
   "http://localhost:3000",
   "http://127.0.0.1:3000",
 ];
+
+function normalizeOrigin(origin: string): string {
+  return origin.trim().replace(/\/+$/, "");
+}
 
 let openApiCache: ReturnType<typeof buildOpenApiDocument> | undefined;
 
@@ -303,7 +315,9 @@ async function listSourceSummaries(host: ServerHost) {
 export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   const { host } = options;
   const app = new Hono<AppEnv>();
-  const allowedOrigins = new Set(options.corsOrigins ?? DEFAULT_CORS_ORIGINS);
+  const allowedOrigins = new Set(
+    (options.corsOrigins ?? DEFAULT_CORS_ORIGINS).map((origin) => normalizeOrigin(origin)),
+  );
   const requireLoopbackHost = options.requireLoopbackHost ?? true;
 
   app.use("*", async (c, next) => {
@@ -325,13 +339,18 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.use("*", async (c, next) => {
     const origin = c.req.header("origin");
     if (origin) {
-      if (!allowedOrigins.has(origin)) {
+      const normalizedOrigin = normalizeOrigin(origin);
+      if (!allowedOrigins.has(normalizedOrigin)) {
         return fail(c, 403, "FORBIDDEN_ORIGIN", `Origin is not allowed: ${origin}`);
       }
-      c.header("Access-Control-Allow-Origin", origin);
+      c.header("Access-Control-Allow-Origin", normalizedOrigin);
       c.header("Vary", "Origin");
       c.header("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID");
       c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
+      c.header(
+        "Access-Control-Expose-Headers",
+        "Content-Type, Content-Length, Content-Disposition, Last-Event-ID",
+      );
     }
     if (c.req.method === "OPTIONS") return c.body(null, 204);
     await next();
@@ -489,8 +508,13 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/process", async (c) => {
     const body = await parseBody(c, ProcessFileRequestSchema);
+    // The contract allows a per-request router override. Reuse the host's
+    // existing isolated runtime so Web mock/pi selection never mutates the
+    // server's configured default; the shared mutation lock still serializes
+    // every write with the TUI session.
+    const runtime = body.routerMode ? await host.runtimeFor(body.routerMode) : host.runtime;
     const result = await host.runExclusive(() =>
-      host.runtime.pipeline.process(path.resolve(body.path), {
+      runtime.pipeline.process(path.resolve(body.path), {
         ...(body.sourceId ? { sourceId: body.sourceId } : {}),
         ...(body.dryRun !== undefined ? { dryRun: body.dryRun } : {}),
       }),
@@ -1297,46 +1321,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   // Server-sent events
   // -------------------------------------------------------------------------
 
-  app.get("/api/v1/events", (c) => {
-    const lastEventId = c.req.header("last-event-id") ?? c.req.query("lastEventId");
-    return streamSSE(c, async (stream) => {
-      let closed = false;
-      stream.onAbort(() => {
-        closed = true;
-      });
-      const write = async (event: ServerEvent) => {
-        await stream.writeSSE({
-          event: "pifv",
-          id: event.id,
-          data: JSON.stringify(event),
-        });
-      };
-      for (const event of host.events.replayAfter(lastEventId)) {
-        if (closed) break;
-        await write(event);
-      }
-      const unsubscribe = host.events.subscribe((event) => {
-        if (closed) return;
-        void write(event).catch(() => undefined);
-      });
-      const heartbeat = setInterval(() => {
-        if (closed) return;
-        void stream
-          .writeSSE({ event: "heartbeat", data: JSON.stringify({ timestamp: Date.now() }) })
-          .catch(() => undefined);
-      }, 15_000);
-      heartbeat.unref();
-      stream.onAbort(() => {
-        clearInterval(heartbeat);
-        unsubscribe();
-      });
-      while (!closed) {
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
-      clearInterval(heartbeat);
-      unsubscribe();
-    });
-  });
+  registerEventRoutes(app, host);
 
   return app;
 }

@@ -41,6 +41,22 @@ pnpm openapi:export                                  # 导出 openapi/openapi.js
 
 归档触发、结构化抽取、台账和定时报告见 [个人领域工作流](extensions/user-workflows/README.md)。
 
+### Web 控制台联调
+
+后端默认只监听回环地址（`127.0.0.1:4317`），并同时校验 Host 与浏览器 Origin。Vite 开发端口 `5173` 和预览端口 `4173`（`localhost` 与 `127.0.0.1`）已内置允许；开发阶段应固定端口（`strictPort: true`），改用其他端口时把实际 Web 地址显式传给后端：
+
+```powershell
+pnpm serve --cors-origin http://localhost:5174
+```
+
+同源反向代理（Vite dev/preview 或部署用 Nginx/Caddy）需要：
+
+- 上游指向 `http://127.0.0.1:4317`，并让上游 Host 变为回环地址（Vite 的 `changeOrigin: true`），同时原样转发浏览器的 `Origin`；
+- `/api/v1/events` 关闭缓冲（`X-Accel-Buffering: no`），保留 `Last-Event-ID` 供断线续传，读取超时大于后端 15 秒心跳；
+- `/api/v1/files/:id/preview?raw=1&ticket=...` 按二进制直通，保留 `Authorization` 头和短期 `ticket` 查询参数。
+
+联调验收顺序：健康检查 → 鉴权 → 实时事件 → 文件预览 → 扫描任务 → 隔离文件归档与撤销。
+
 Python 侧车单独调用与检查：
 
 ```powershell

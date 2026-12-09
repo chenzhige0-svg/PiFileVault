@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { createApp } from "../src/app.js";
 import { AuthService } from "../src/auth.js";
 import {
   createServerFixture,
@@ -62,6 +63,29 @@ describe("server security boundaries", () => {
     });
     expect(response.status).toBe(204);
     expect(response.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+  });
+
+  it("allows the Vite preview origin and explicit --cors-origin overrides", async () => {
+    const previewTicket = await fixture.authed("/api/v1/auth/stream-ticket", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:4173" },
+      body: JSON.stringify({ scope: "events" }),
+    });
+    expect(previewTicket.status).toBe(201);
+    expect(previewTicket.headers.get("access-control-allow-origin")).toBe("http://localhost:4173");
+
+    const customApp = createApp({ host: fixture.host, corsOrigins: ["http://localhost:5174/"] });
+    const customTicket = await customApp.request("http://127.0.0.1/api/v1/auth/stream-ticket", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${fixture.token}`,
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5174",
+      },
+      body: JSON.stringify({ scope: "events" }),
+    });
+    expect(customTicket.status).toBe(201);
+    expect(customTicket.headers.get("access-control-allow-origin")).toBe("http://localhost:5174");
   });
 
   it("refuses to mutate protected config fields", async () => {

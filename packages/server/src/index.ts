@@ -11,6 +11,7 @@ export * from "./copilot-manager.js";
 export * from "./daemon-sync.js";
 export * from "./errors.js";
 export * from "./event-bus.js";
+export * from "./event-routes.js";
 export * from "./host.js";
 export * from "./job-manager.js";
 export * from "./plans.js";

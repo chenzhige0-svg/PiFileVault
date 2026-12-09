@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 
 import {
   createServerFixture,
@@ -51,6 +51,21 @@ describe("server core workflow", () => {
 
   afterEach(async () => {
     await fixture.close();
+  });
+
+  it("selects the runtime requested by /process while keeping the mutation lock", async () => {
+    const source = path.join(fixture.sourceRoot, "invoice_router.txt");
+    await writeFile(source, "invoice router selection", "utf8");
+
+    const runtimeFor = vi.spyOn(fixture.host, "runtimeFor");
+    const response = await post(fixture, "/api/v1/process", {
+      path: source,
+      dryRun: true,
+      routerMode: "mock",
+    });
+    expect(response.status).toBe(200);
+    expect(runtimeFor).toHaveBeenCalledWith("mock");
+    runtimeFor.mockRestore();
   });
 
   it("runs process, lists files, previews text, and undoes a move", async () => {

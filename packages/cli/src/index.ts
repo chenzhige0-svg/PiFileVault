@@ -20,7 +20,7 @@ import {
 } from "@pifv/shared";
 import { FsGuardError, Ledger, closeWindowsHelper, initSandbox, testFileLocked } from "@pifv/fs-guard";
 import type { RouterStats } from "@pifv/pi-bridge";
-import { createServerHost, startServer } from "@pifv/server";
+import { createServerHost, DEFAULT_CORS_ORIGINS, startServer } from "@pifv/server";
 import {
   createL2Fixtures,
   createRuntime,
@@ -1688,7 +1688,12 @@ program
   .option("--token <secret>", "bearer token (defaults to PIFV_API_TOKEN or a generated token)")
   .option("--no-auth", "disable bearer auth for local debugging only")
   .option("--allow-non-loopback", "allow binding and Host headers outside loopback", false)
-  .option("--cors-origin <origin>", "allowed CORS origin (repeatable)", collectOption, [])
+  .option(
+    "--cors-origin <origin>",
+    "allowed browser Origin (repeatable; Vite 5173/4173 are built in)",
+    collectOption,
+    [],
+  )
   .option("--watch", "start the file watcher immediately", false)
   .option("--dry-run", "run watcher/scans without writing", false)
   .action(
@@ -1731,6 +1736,9 @@ program
       console.log(`PiFileVault API: ${address}`);
       console.log(`OpenAPI:         ${address}/api/v1/openapi.json`);
       console.log(`Health:          ${address}/api/v1/health`);
+      console.log(
+        `CORS:            ${(local.corsOrigin.length > 0 ? local.corsOrigin : DEFAULT_CORS_ORIGINS).join(", ")}`,
+      );
       if (!local.auth) {
         console.log("Auth:            DISABLED (--no-auth)");
       } else if (token) {
