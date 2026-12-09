@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { CACHE_ROUTES } from "./cache-routes.js";
 import { PagedDataSchema, PaginationQuerySchema } from "./envelope.js";
+import { L4_ROUTES } from "./l4-routes.js";
 import { RULE_ROUTES } from "./rule-routes.js";
 import {
   ApplyPlanRequestSchema,
@@ -140,7 +141,7 @@ export const QueueFailedResponseSchema = PagedDataSchema(TaskQueueEntrySchema).e
 // ---------------------------------------------------------------------------
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
-export type RouteAuthMode = "none" | "bearer" | "bearer-or-ticket";
+export type RouteAuthMode = "none" | "bearer" | "bearer-or-ticket" | "l4-ingest";
 export type RouteResponseKind = "envelope" | "raw-json" | "sse" | "preview";
 
 export interface RouteContract {
@@ -745,10 +746,8 @@ export const API_ROUTES = [
     params: CopilotSessionIdParamsSchema,
     response: CopilotDeleteSessionResponseSchema,
   },
-
   ...CACHE_ROUTES,
-
-  // Real-time Server-Sent Events
+  ...L4_ROUTES,
   {
     method: "GET",
     path: "/api/v1/events",

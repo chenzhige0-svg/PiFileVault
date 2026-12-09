@@ -32,6 +32,7 @@ import {
   type GuardPolicy,
 } from "./guard.js";
 import { registerL3Context } from "./l3-context.js";
+import { createDaemonL4Bridge } from "./l4-daemon-client.js";
 import {
   createL3ToolDefinitions,
   errorText,
@@ -244,6 +245,7 @@ export default async function piFileTools(pi: ExtensionAPI): Promise<void> {
     errorText,
     resolveInputPath,
     withMutationLock,
+    l4: createDaemonL4Bridge(extensionConfig),
     async afterMutation(mutation) {
       if (["rules-promoted", "rules-proposed", "rules-updated", "source-promoted"].includes(mutation.kind)) {
         invalidateConfigAndGuard();
@@ -317,5 +319,28 @@ export default async function piFileTools(pi: ExtensionAPI): Promise<void> {
   });
 }
 
-export { createL3ToolDefinitions, errorText, resolveInputPath, toolText } from "./l3-tools.js";
-export type { AnyL3ToolDefinition, L3Mutation, L3ToolContext, L3ToolDeps, L3ToolResult } from "./l3-tools.js";
+export {
+  createL3ToolDefinitions,
+  errorText,
+  resolveInputPath,
+  toolText,
+  L4ToolError,
+  l4ToolStateForCode,
+} from "./l3-tools.js";
+export { createDaemonL4Bridge } from "./l4-daemon-client.js";
+export type {
+  AnyL3ToolDefinition,
+  L3Mutation,
+  L3ToolContext,
+  L3ToolDeps,
+  L3ToolResult,
+  L4ToolBridge,
+  L4ToolState,
+  L4ToolStatus,
+  L4ToolIndexSummary,
+  L4ToolHit,
+  L4ToolSearchInput,
+  L4ToolSearchResult,
+  L4ToolReadInput,
+  L4ToolReadResult,
+} from "./l3-tools.js";

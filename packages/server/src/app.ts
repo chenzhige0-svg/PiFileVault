@@ -75,7 +75,9 @@ import { mapError, ServerError } from "./errors.js";
 import { registerEventRoutes } from "./event-routes.js";
 import type { ServerHost } from "./host.js";
 import { ok, parseBody } from "./http-body.js";
+import { registerL4Routes } from "./l4-routes.js";
 import { applyStoredPlan, createPlan } from "./plans.js";
+import { assertPreviewPathAllowed } from "./preview-paths.js";
 import { registerRuleRoutes } from "./rule-routes.js";
 
 export interface CreateAppOptions {
@@ -182,27 +184,6 @@ async function sourceSummary(source: SourcePolicy) {
     rootStatus,
     ...(rootError ? { rootError } : {}),
   };
-}
-
-function allowedPreviewRoots(host: ServerHost): string[] {
-  const roots = new Set<string>([
-    ...host.config.agent.sandbox.allowedRoots,
-    ...host.config.sources.sources.filter((source) => source.enabled).map((source) => source.root),
-  ]);
-  return [...roots];
-}
-
-async function assertPreviewPathAllowed(host: ServerHost, filePath: string): Promise<void> {
-  let resolved: string;
-  try {
-    resolved = await realpath(filePath);
-  } catch {
-    throw new ServerError(404, "NOT_FOUND", `File is no longer present: ${filePath}`);
-  }
-  const roots = allowedPreviewRoots(host);
-  if (!roots.some((root) => isInsideRoot(root, resolved))) {
-    throw new ServerError(403, "PATH_OUTSIDE_SANDBOX", `Preview path escapes allowed roots: ${filePath}`);
-  }
 }
 
 function vaultNodePath(sandboxRoot: string, absolute: string): string {
@@ -365,6 +346,12 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       await next();
       return;
     }
+    // L4 plugin routes verify their scoped credential in the route handler, so
+    // they bypass the management bearer check (including --no-auth mode).
+    if (c.req.path === "/api/v1/l4/files" || c.req.path === "/api/v1/l4/files/content") {
+      await next();
+      return;
+    }
 
     if (host.auth.verifyBearer(c.req.header("authorization"))) {
       await next();
@@ -410,6 +397,8 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   });
 
   app.notFound((c) => fail(c, 404, "NOT_FOUND", `No route for ${c.req.method} ${c.req.path}`));
+
+  registerL4Routes(app, host);
 
   // -------------------------------------------------------------------------
   // System & auth

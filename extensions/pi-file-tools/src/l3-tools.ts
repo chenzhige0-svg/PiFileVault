@@ -10,6 +10,7 @@ import { reviewTools } from "./l3-tools-review.js";
 import { skillTools } from "./l3-tools-skills.js";
 import { workflowTools } from "./workflow-tools.js";
 import { vaultReadTools } from "./vault-read-tools.js";
+import { l4Tools } from "./l4-tools.js";
 
 /**
  * One registry serves the TUI extension and the Web Copilot. Tool bodies never
@@ -19,6 +20,7 @@ import { vaultReadTools } from "./vault-read-tools.js";
 export function createL3ToolDefinitions(deps: L3ToolDeps): AnyL3ToolDefinition[] {
   return [
     ...vaultReadTools(deps),
+    ...l4Tools(deps),
     ...catalogTools(deps),
     ...planTools(deps),
     ...evolutionTools(deps),
