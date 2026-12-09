@@ -81,7 +81,11 @@ function createIsolatedSettingsManager(pi: PiModule, cwd: string, agentDir: stri
   );
 }
 
-async function createEnvironment(config: PiRouterConfig, cwd: string): Promise<SdkEnvironment> {
+async function createEnvironment(
+  config: PiRouterConfig,
+  cwd: string,
+  skillRoots: readonly string[],
+): Promise<SdkEnvironment> {
   const pi = await loadPiModule();
   const agentDir = pi.getAgentDir();
   const settingsManager = createIsolatedSettingsManager(pi, cwd, agentDir);
@@ -89,12 +93,13 @@ async function createEnvironment(config: PiRouterConfig, cwd: string): Promise<S
     cwd,
     agentDir,
     settingsManager,
-    // The headless router must never inherit project extensions, skills,
-    // built-in MCP servers or context files: the confined custom tools below
-    // are its whole surface.
+    // The headless router must never inherit project extensions, built-in MCP
+    // servers or context files: the confined custom tools below are its whole
+    // surface. Skill roots are explicit opt-in for the L3/Web Copilot surface.
     noExtensions: true,
     disabledBuiltinExtensions: ["mcp"],
-    noSkills: true,
+    noSkills: skillRoots.length === 0,
+    ...(skillRoots.length > 0 ? { additionalSkillPaths: [...skillRoots] } : {}),
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
@@ -142,6 +147,11 @@ function withSystemPrompt(base: ResourceLoader, systemPrompt: string | undefined
 
 interface SubmissionBox {
   plan?: unknown;
+}
+
+export interface PiSdkSessionFactoryOptions {
+  /** Skill directories loaded into every session's system prompt. */
+  skillRoots?: string[];
 }
 
 /**
@@ -216,13 +226,18 @@ function buildToolContext(request: PiSessionRequest): RouterToolContext {
  * transcript, system prompt view and tool closures are per file, so no context
  * leaks between files.
  */
-export function createPiSdkSessionFactory(config: PiRouterConfig, cwd: string): PiSessionFactory {
+export function createPiSdkSessionFactory(
+  config: PiRouterConfig,
+  cwd: string,
+  options: PiSdkSessionFactoryOptions = {},
+): PiSessionFactory {
+  const skillRoots = options.skillRoots ?? [];
   let environment: Promise<SdkEnvironment> | undefined;
   let closed = false;
 
   const getEnvironment = (): Promise<SdkEnvironment> => {
     if (!environment) {
-      environment = createEnvironment(config, cwd).catch((error: unknown) => {
+      environment = createEnvironment(config, cwd, skillRoots).catch((error: unknown) => {
         environment = undefined;
         throw error;
       });
@@ -235,7 +250,8 @@ export function createPiSdkSessionFactory(config: PiRouterConfig, cwd: string): 
     const env = await getEnvironment();
     const submission: SubmissionBox = {};
     const toolContext = buildToolContext(request);
-    const customTools = request.tools ? createSdkRouterTools(toolContext, submission) : undefined;
+    const l3Session = request.customTools !== undefined;
+    const customTools = request.tools ? createSdkRouterTools(toolContext, submission) : request.customTools;
 
     const { session } = await env.pi.createAgentSession({
       cwd,
@@ -244,8 +260,8 @@ export function createPiSdkSessionFactory(config: PiRouterConfig, cwd: string): 
       settingsManager: env.settingsManager,
       resourceLoader: withSystemPrompt(env.resourceLoader, request.systemPrompt),
       sessionManager: env.pi.SessionManager.inMemory(cwd),
-      noTools: request.tools ? "builtin" : "all",
-      tools: request.tools ? [...ROUTER_TOOL_NAMES] : [],
+      noTools: request.tools || l3Session ? "builtin" : "all",
+      ...(request.tools ? { tools: [...ROUTER_TOOL_NAMES] } : {}),
       excludeTools: MCP_EXCLUDE_PATTERNS,
       ...(customTools ? { customTools } : {}),
     });
@@ -258,6 +274,12 @@ export function createPiSdkSessionFactory(config: PiRouterConfig, cwd: string): 
       );
     }
     return new SdkSessionHandle(session, submission);
+  };
+
+  factory.reload = async (): Promise<void> => {
+    if (closed || !environment) return;
+    const env = await environment;
+    await env.resourceLoader.reload();
   };
 
   factory.close = (): Promise<void> => {

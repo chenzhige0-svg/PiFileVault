@@ -24,6 +24,8 @@ export interface CollectSourceFilesOptions {
   adapter?: Pick<SourceAdapter, "shouldIgnore" | "shouldIgnoreDirectory">;
   /** Hard cap on returned files so one huge cache cannot hang a scan. */
   maxEntries?: number;
+  /** Hard cap on directory visits, independent of the number of files found. */
+  maxDirectories?: number;
   /** Also list direct non-ignored child directories at depth 0 (without descending when maxDepth is 0). */
   includeTopLevelDirectories?: boolean;
   signal?: AbortSignal;
@@ -108,6 +110,10 @@ export async function collectSourceFiles(
         if (current.depth >= maxDepth) continue;
         const key = pathKey(absolute);
         if (visited.has(key)) continue;
+        if (options.maxDirectories !== undefined && visited.size >= options.maxDirectories) {
+          truncated = true;
+          continue;
+        }
         visited.add(key);
         queue.push({ directory: absolute, depth: current.depth + 1 });
         continue;
@@ -126,7 +132,7 @@ export async function collectSourceFiles(
       });
     }
 
-    if (truncated) break;
+    if (truncated && files.length >= maxEntries) break;
   }
 
   return { root, files, directories, truncated, skippedSymlinks, errors };

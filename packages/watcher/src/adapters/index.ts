@@ -1,9 +1,10 @@
-import type { SourcePolicy } from "@pifv/shared";
+import { SourcePolicySchema, type SourcePolicy } from "@pifv/shared";
 
 import type { SourceAdapter } from "./base.js";
 import { AppExportAdapter } from "./app-export.js";
 import { CacheStoreAdapter } from "./cache-store.js";
 import { CloudDriveAdapter } from "./cloud-drive.js";
+import { CustomSourceAdapter } from "./custom.js";
 import { DingTalkAdapter } from "./dingtalk.js";
 import { FeishuAdapter } from "./feishu.js";
 import { GenericDownloadAdapter } from "./generic-download.js";
@@ -63,6 +64,11 @@ export function listRegisteredAdapters(): string[] {
 }
 
 export function createAdapter(policy: SourcePolicy): SourceAdapter {
+  if (policy.customAdapter || policy.adapter.startsWith("user:")) {
+    const source = SourcePolicySchema.parse(policy);
+    if (!source.customAdapter) throw new Error(`Missing approved adapter definition for ${source.id}`);
+    return new CustomSourceAdapter(source, source.customAdapter);
+  }
   const registered = adapterRegistry.get(policy.adapter);
   if (registered) return registered(policy);
 

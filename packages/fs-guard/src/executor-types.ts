@@ -33,6 +33,7 @@ export interface ExecuteFileRequest {
   suggestedDir?: string;
   suggestedName?: string;
   review?: boolean;
+  postArchive?: boolean;
   /**
    * Hash computed earlier in the pipeline. Supplying it avoids a second full
    * read; the move/copy/hardlink verification still re-hashes the destination.

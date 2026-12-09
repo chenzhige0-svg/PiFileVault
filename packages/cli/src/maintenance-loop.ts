@@ -1,5 +1,6 @@
 import type { LoadedConfig } from "@pifv/shared";
 import type { PipelineResult, PipelineRuntime } from "@pifv/pipeline";
+import { startWorkflowWorker } from "@pifv/pipeline";
 
 export interface MaintenanceLoopOptions {
   runtime: PipelineRuntime;
@@ -12,7 +13,7 @@ export interface MaintenanceLoopOptions {
 }
 
 export interface MaintenanceLoopHandle {
-  close: () => void;
+  close: () => Promise<void>;
 }
 
 /**
@@ -23,6 +24,9 @@ export interface MaintenanceLoopHandle {
 export function startMaintenanceLoops(options: MaintenanceLoopOptions): MaintenanceLoopHandle {
   const { runtime, config, dryRun, signal, log, error } = options;
   const timers: NodeJS.Timeout[] = [];
+  const stopWorkflows = dryRun
+    ? undefined
+    : startWorkflowWorker(runtime.workflows, (message) => log(`[workflow] ${message}`));
   let retryRunning = false;
   let sweepRunning = false;
   let patrolRunning = false;
@@ -125,9 +129,10 @@ export function startMaintenanceLoops(options: MaintenanceLoopOptions): Maintena
   }
 
   return {
-    close: () => {
+    close: async () => {
       for (const timer of timers) clearInterval(timer);
       timers.length = 0;
+      await stopWorkflows?.();
     },
   };
 }

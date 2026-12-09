@@ -99,14 +99,16 @@ export function registerCacheRoutes(app: CacheApp, host: ServerHost): void {
 
   app.post("/api/v1/cache/stage", async (c) => {
     const body = await parseBody(c, CacheStageRequestSchema);
-    const result = await host.runtime.cache.stage({
-      dryRun: body.dryRun,
-      ...(body.sources?.length ? { sourceIds: body.sources } : {}),
-      ...(body.subtypes?.length ? { subtypes: body.subtypes } : {}),
-      ...(body.maxFiles !== undefined ? { maxFiles: body.maxFiles } : {}),
-      ...(body.maxBytes !== undefined ? { maxBytes: body.maxBytes } : {}),
-      ...(body.thresholdBytes !== undefined ? { bloatThresholdBytes: body.thresholdBytes } : {}),
-    });
+    const result = await host.runExclusive(() =>
+      host.runtime.cache.stage({
+        dryRun: body.dryRun,
+        ...(body.sources?.length ? { sourceIds: body.sources } : {}),
+        ...(body.subtypes?.length ? { subtypes: body.subtypes } : {}),
+        ...(body.maxFiles !== undefined ? { maxFiles: body.maxFiles } : {}),
+        ...(body.maxBytes !== undefined ? { maxBytes: body.maxBytes } : {}),
+        ...(body.thresholdBytes !== undefined ? { bloatThresholdBytes: body.thresholdBytes } : {}),
+      }),
+    );
     host.events.publish({
       type: "cache.staged",
       payload: {
@@ -129,7 +131,9 @@ export function registerCacheRoutes(app: CacheApp, host: ServerHost): void {
 
   app.post("/api/v1/cache/release", async (c) => {
     const body = await parseBody(c, CacheReleaseRequestSchema);
-    const result = await host.runtime.cache.release(body.txId, { confirm: body.confirm });
+    const result = await host.runExclusive(() =>
+      host.runtime.cache.release(body.txId, { confirm: body.confirm }),
+    );
     host.events.publish({
       type: "cache.released",
       payload: {

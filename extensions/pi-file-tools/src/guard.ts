@@ -1,24 +1,7 @@
-/**
- * Code-level guardrails for the L3 pi session.
- *
- * `pi --approve` trusts the model with the native `bash`, `powershell`, `write`
- * and `edit` tools. Those tools bypass fs-guard, so this module enforces two
- * explicit security tiers:
- * - Default safe mode (`strict = true`, default unless `PIFV_GUARD_STRICT=0`):
- *   native `write`/`edit` are limited to `editAllowlist` (`extensions/skills/`,
- *   `extensions/user-workflows/`, `config/rules.proposed.yaml`,
- *   `config/taxonomy.md`), source/repo core writes are blocked, and shell
- *   commands require explicit interactive confirmation unless they match a
- *   narrow read-only / safe-CLI allowlist.
- * - Dev mode (`pifv copilot --dev` / `PIFV_GUARD_STRICT=0`): unlocks
- *   repository source edits while still protecting the vault sandbox, active
- *   configs, ledger database, `.env*`, external source roots, and system paths.
- */
 import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
-import type { LoadedConfig } from "@pifv/shared";
+import { WORKFLOW_FILE, type LoadedConfig } from "@pifv/shared";
 
 export interface GuardPolicy {
   repoRoot: string;
@@ -194,6 +177,13 @@ function isEnvFile(target: string): boolean {
   return name === ".env" || name.startsWith(".env.");
 }
 
+function isExecutableWorkflow(target: string, repoRoot: string): boolean {
+  return (
+    path.basename(target).toLowerCase() === WORKFLOW_FILE &&
+    isInside(path.join(repoRoot, "extensions", "user-workflows"), target)
+  );
+}
+
 function isSensitiveWrite(target: string, policy: GuardPolicy): GuardDecision | undefined {
   if (isInside(policy.sandboxRoot, target)) {
     return block(
@@ -215,6 +205,11 @@ function isSensitiveWrite(target: string, policy: GuardPolicy): GuardDecision | 
   }
   if (isEnvFile(target)) {
     return block(`Environment/secret file cannot be edited by a native tool: ${target}`);
+  }
+  if (isExecutableWorkflow(target, policy.repoRoot)) {
+    return block(
+      `Executable workflow changes can enable background writes. Edit this definition outside the agent: ${target}`,
+    );
   }
   if (
     isInside(path.join(policy.repoRoot, ".git"), target) ||
@@ -404,7 +399,11 @@ function resolvedTargetBlockReason(resolved: string, policy: GuardPolicy): strin
   if (policy.userProtectedRoots.some((root) => isInside(root, resolved))) {
     return `Shell command targets a protected personal folder (${resolved}). Use plan_batch/apply_plan (fs-guard).`;
   }
-  if (policy.protectedFiles.some((entry) => samePath(entry, resolved)) || isEnvFile(resolved)) {
+  if (
+    policy.protectedFiles.some((entry) => samePath(entry, resolved)) ||
+    isEnvFile(resolved) ||
+    isExecutableWorkflow(resolved, policy.repoRoot)
+  ) {
     return `Shell command targets a protected PiFileVault file (${resolved}).`;
   }
   if (

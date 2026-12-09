@@ -2,14 +2,13 @@ import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
-  AnalyzeRulesRequestSchema,
   ApplyPlanRequestSchema,
   ConfigPatchRequestSchema,
   CopilotMessageRequestSchema,
   CreateCopilotSessionRequestSchema,
   CreatePlanRequestSchema,
-  CreateProposedRuleRequestSchema,
   CreateSourceRequestSchema,
+  DaemonReloadRequestSchema,
   FeedbackQuerySchema,
   FileIdParamsSchema,
   FilePreviewQuerySchema,
@@ -19,7 +18,6 @@ import {
   PaginationQuerySchema,
   PatchPlanItemRequestSchema,
   ProcessFileRequestSchema,
-  PromoteRulesRequestSchema,
   QueueFailedQuerySchema,
   QueueRetryRequestSchema,
   ResolveCopilotApprovalRequestSchema,
@@ -31,11 +29,9 @@ import {
   StartScanRequestSchema,
   StreamTicketRequestSchema,
   TaskIdParamsSchema,
-  TestRulesRequestSchema,
   TransactionsQuerySchema,
   TxIdParamsSchema,
   UndoRequestSchema,
-  UpdateActiveRuleRequestSchema,
   UpdateSourceRequestSchema,
   UpdateTaxonomyRequestSchema,
   ValidateSkillRequestSchema,
@@ -48,24 +44,18 @@ import {
 } from "@pifv/api-contract";
 import type { SourcePolicy } from "@pifv/shared";
 import {
-  appendProposedRule,
   categoryFromTargetDir,
   defaultSkillsRoot,
-  deleteProposedRule,
   discoverSkills,
   isInsideRoot,
-  loadProposedRulesFile,
-  loadRulesFile,
   PROTECTED_CONFIG_FIELDS,
   scaffoldSkill,
   ignoreExpectedError,
-  updateActiveRule,
   updateAgentSafeConfig,
   updateSourceConfig,
   upsertSourceConfig,
   validateSkillDirectory,
   writeTaxonomyFile,
-  type ProposedRuleInput,
 } from "@pifv/shared";
 import { initSandbox, pathExists } from "@pifv/fs-guard";
 import {
@@ -83,7 +73,9 @@ import type { z } from "zod";
 import { registerCacheRoutes } from "./cache-routes.js";
 import { mapError, ServerError } from "./errors.js";
 import type { ServerHost } from "./host.js";
+import { ok, parseBody } from "./http-body.js";
 import { applyStoredPlan, createPlan } from "./plans.js";
+import { registerRuleRoutes } from "./rule-routes.js";
 
 export interface CreateAppOptions {
   host: ServerHost;
@@ -112,17 +104,6 @@ let openApiCache: ReturnType<typeof buildOpenApiDocument> | undefined;
 function requestId(): string {
   return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
-function ok<T>(c: Context<AppEnv>, data: T, status = 200) {
-  return c.json(
-    {
-      ok: true as const,
-      data,
-      requestId: c.get("requestId"),
-      timestamp: Date.now(),
-    },
-    status as 200,
-  );
-}
 function fail(
   c: Pick<Context<AppEnv>, "get" | "json">,
   status: number,
@@ -144,21 +125,6 @@ function fail(
     status as 400,
   );
 }
-async function parseBody<T extends z.ZodTypeAny>(c: Context<AppEnv>, schema: T): Promise<z.infer<T>> {
-  let raw: unknown;
-  const text = await c.req.text();
-  if (!text.trim()) {
-    raw = {};
-  } else {
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      throw new ServerError(400, "BAD_REQUEST", "Request body must be valid JSON");
-    }
-  }
-  return schema.parse(raw);
-}
-
 function parseQuery<T extends z.ZodTypeAny>(c: Context<AppEnv>, schema: T): z.infer<T> {
   return schema.parse(c.req.query());
 }
@@ -334,33 +300,6 @@ async function listSourceSummaries(host: ServerHost) {
   return Promise.all(host.config.sources.sources.map((source) => sourceSummary(source)));
 }
 
-function ruleProposalInput(rule: z.infer<typeof CreateProposedRuleRequestSchema>): ProposedRuleInput {
-  return {
-    id: rule.id,
-    description: rule.description ?? `Proposed rule ${rule.id}`,
-    ...(rule.priority !== undefined ? { priority: rule.priority } : {}),
-    ...(rule.match.extensions?.length ? { extensions: rule.match.extensions } : {}),
-    ...(rule.match.namePattern ? { namePattern: rule.match.namePattern } : {}),
-    ...(rule.match.mimePrefixes?.length ? { mimePrefixes: rule.match.mimePrefixes } : {}),
-    ...(rule.match.excludeNamePatterns?.length
-      ? { excludeNamePatterns: rule.match.excludeNamePatterns }
-      : {}),
-    ...(rule.match.sourceIds?.length ? { sourceIds: rule.match.sourceIds } : {}),
-    ...(rule.match.archiveEntries?.length ? { archiveEntries: rule.match.archiveEntries } : {}),
-    ...(rule.match.contentPattern ? { contentPattern: rule.match.contentPattern } : {}),
-    ...(rule.match.excludeContentPatterns?.length
-      ? { excludeContentPatterns: rule.match.excludeContentPatterns }
-      : {}),
-    ...(rule.match.minSizeBytes !== undefined ? { minSizeBytes: rule.match.minSizeBytes } : {}),
-    ...(rule.match.maxSizeBytes !== undefined ? { maxSizeBytes: rule.match.maxSizeBytes } : {}),
-    targetDir: rule.action.targetDir,
-    category: rule.action.category,
-    ...(rule.action.strategy ? { strategy: rule.action.strategy } : {}),
-    ...(rule.action.renameTemplate ? { renameTemplate: rule.action.renameTemplate } : {}),
-    confidence: rule.action.confidence,
-  };
-}
-
 export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   const { host } = options;
   const app = new Hono<AppEnv>();
@@ -484,6 +423,20 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return ok(c, { ...payload, sources: await listSourceSummaries(host) });
   });
 
+  app.post("/api/v1/daemon/reload", async (c) => {
+    const body = await parseBody(c, DaemonReloadRequestSchema);
+    const reasons = [...new Set(body.reasons)];
+    const runtimeReason = {
+      ...(reasons.includes("rules") ? { rules: true } : {}),
+      ...(reasons.includes("taxonomy") ? { taxonomy: true } : {}),
+      ...(reasons.includes("sources") ? { sources: true } : {}),
+      ...(reasons.includes("agent") ? { agent: true } : {}),
+    };
+    if (Object.keys(runtimeReason).length > 0) await host.reload(runtimeReason);
+    if (reasons.includes("skills")) await host.copilot.reloadSkills();
+    return ok(c, { applied: reasons, reloadedAt: Date.now() });
+  });
+
   app.post("/api/v1/sandbox/init", async (c) => {
     const config = host.config;
     const result = await initSandbox(config.agent.sandbox.root, {
@@ -536,10 +489,12 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/process", async (c) => {
     const body = await parseBody(c, ProcessFileRequestSchema);
-    const result = await host.runtime.pipeline.process(path.resolve(body.path), {
-      ...(body.sourceId ? { sourceId: body.sourceId } : {}),
-      ...(body.dryRun !== undefined ? { dryRun: body.dryRun } : {}),
-    });
+    const result = await host.runExclusive(() =>
+      host.runtime.pipeline.process(path.resolve(body.path), {
+        ...(body.sourceId ? { sourceId: body.sourceId } : {}),
+        ...(body.dryRun !== undefined ? { dryRun: body.dryRun } : {}),
+      }),
+    );
     return ok(c, result);
   });
 
@@ -611,7 +566,9 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/plans/:planId/apply", async (c) => {
     const planId = c.req.param("planId");
     const body = await parseBody(c, ApplyPlanRequestSchema);
-    const result = await applyStoredPlan(host.runtime, host.planStore, planId, body.sourcePaths);
+    const result = await host.runExclusive(() =>
+      applyStoredPlan(host.runtime, host.planStore, planId, body.sourcePaths),
+    );
     return ok(c, result);
   });
 
@@ -639,12 +596,14 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/reviews/:txId/approve", async (c) => {
     const { txId } = TxIdParamsSchema.parse(c.req.param());
     const body = await parseBody(c, ReviewResolveRequestSchema);
-    const resolution = await host.runtime.review.resolve(txId, {
-      approve: true,
-      ...(body.targetName ? { targetName: body.targetName } : {}),
-      ...(body.restoreName !== undefined ? { restoreName: body.restoreName } : {}),
-      ...(body.reason ? { reason: body.reason } : {}),
-    });
+    const resolution = await host.runExclusive(() =>
+      host.runtime.review.resolve(txId, {
+        approve: true,
+        ...(body.targetName ? { targetName: body.targetName } : {}),
+        ...(body.restoreName !== undefined ? { restoreName: body.restoreName } : {}),
+        ...(body.reason ? { reason: body.reason } : {}),
+      }),
+    );
     host.events.publish({
       type: "review.resolved",
       payload: {
@@ -660,12 +619,14 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/reviews/:txId/move", async (c) => {
     const { txId } = TxIdParamsSchema.parse(c.req.param());
     const body = await parseBody(c, ReviewMoveRequestSchema);
-    const resolution = await host.runtime.review.resolve(txId, {
-      toDir: body.toDir,
-      ...(body.targetName ? { targetName: body.targetName } : {}),
-      ...(body.restoreName !== undefined ? { restoreName: body.restoreName } : {}),
-      ...(body.reason ? { reason: body.reason } : {}),
-    });
+    const resolution = await host.runExclusive(() =>
+      host.runtime.review.resolve(txId, {
+        toDir: body.toDir,
+        ...(body.targetName ? { targetName: body.targetName } : {}),
+        ...(body.restoreName !== undefined ? { restoreName: body.restoreName } : {}),
+        ...(body.reason ? { reason: body.reason } : {}),
+      }),
+    );
     host.events.publish({
       type: "review.resolved",
       payload: {
@@ -680,12 +641,14 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/reviews/batch", async (c) => {
     const body = await parseBody(c, ReviewBatchRequestSchema);
-    const result = await host.runtime.review.approveBySuggestedDir(body.suggestedDir, {
-      ...(body.toDir ? { toDir: body.toDir } : {}),
-      ...(body.targetName ? { targetName: body.targetName } : {}),
-      ...(body.restoreName !== undefined ? { restoreName: body.restoreName } : {}),
-      ...(body.reason ? { reason: body.reason } : {}),
-    });
+    const result = await host.runExclusive(() =>
+      host.runtime.review.approveBySuggestedDir(body.suggestedDir, {
+        ...(body.toDir ? { toDir: body.toDir } : {}),
+        ...(body.targetName ? { targetName: body.targetName } : {}),
+        ...(body.restoreName !== undefined ? { restoreName: body.restoreName } : {}),
+        ...(body.reason ? { reason: body.reason } : {}),
+      }),
+    );
     return ok(c, result);
   });
 
@@ -848,23 +811,25 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       throw new ServerError(400, "INVALID_TARGET_NAME", `Invalid target name: ${body.targetName}`);
     }
     const targetPath = path.join(host.config.agent.sandbox.root, targetDir, targetName);
-    const result = await host.runtime.executor.execute({
-      sourcePath: file.path,
-      targetPath,
-      strategy: "move",
-      sourceId: file.sourceId ?? "manual",
-      adapterId: "manual",
-      confidence: 1,
-      mime: file.mime,
-      category: categoryFromTargetDir(targetDir),
-      tags: file.tags,
-      summary: file.summary ?? "",
-      originalName: file.originalName ?? path.basename(file.path),
-      router: "fallback",
-      targetDir,
-      suggestedDir: targetDir,
-      review: false,
-    });
+    const result = await host.runExclusive(() =>
+      host.runtime.executor.execute({
+        sourcePath: file.path,
+        targetPath,
+        strategy: "move",
+        sourceId: file.sourceId ?? "manual",
+        adapterId: "manual",
+        confidence: 1,
+        mime: file.mime,
+        category: categoryFromTargetDir(targetDir),
+        tags: file.tags,
+        summary: file.summary ?? "",
+        originalName: file.originalName ?? path.basename(file.path),
+        router: "fallback",
+        targetDir,
+        suggestedDir: targetDir,
+        review: false,
+      }),
+    );
     const feedback = host.runtime.ledger.recordFeedback({
       kind: "manual_move",
       txId: result.record.txId,
@@ -933,9 +898,11 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/transactions/:txId/undo", async (c) => {
     const { txId } = TxIdParamsSchema.parse(c.req.param());
     const body = await parseBody(c, UndoRequestSchema);
-    const result = await host.runtime.executor.undo(txId, {
-      ...(body.reason ? { reason: body.reason } : {}),
-    });
+    const result = await host.runExclusive(() =>
+      host.runtime.executor.undo(txId, {
+        ...(body.reason ? { reason: body.reason } : {}),
+      }),
+    );
     host.events.publish({
       type: "transaction.undone",
       payload: { txId, restored: result.restored, trashed: result.trashed },
@@ -945,9 +912,11 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/transactions/undo-last", async (c) => {
     const body = await parseBody(c, UndoRequestSchema);
-    const result = await host.runtime.executor.undoLast({
-      ...(body.reason ? { reason: body.reason } : {}),
-    });
+    const result = await host.runExclusive(() =>
+      host.runtime.executor.undoLast({
+        ...(body.reason ? { reason: body.reason } : {}),
+      }),
+    );
     host.events.publish({
       type: "transaction.undone",
       payload: {
@@ -994,10 +963,12 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
         continue;
       }
       try {
-        const result = await host.runtime.pipeline.process(task.path, {
-          sourceId: task.sourceId,
-          dryRun: body.dryRun ?? host.config.agent.dryRun,
-        });
+        const result = await host.runExclusive(() =>
+          host.runtime.pipeline.process(task.path, {
+            sourceId: task.sourceId,
+            dryRun: body.dryRun ?? host.config.agent.dryRun,
+          }),
+        );
         outcomes.push({
           path: task.path,
           sourceId: task.sourceId,
@@ -1028,84 +999,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return ok(c, { id, deleted });
   });
 
-  // -------------------------------------------------------------------------
-  // Rules & evolution
-  // -------------------------------------------------------------------------
-
-  app.get("/api/v1/rules", (c) => {
-    const config = host.config;
-    const sourceIds = config.sources.sources.map((source) => source.id);
-    const active = loadRulesFile(config.paths.rules, { sourceIds });
-    const proposed = loadProposedRulesFile(config.configDir, { sourceIds });
-    return ok(c, {
-      activeFile: config.paths.rules,
-      proposedFile: path.join(config.configDir, "rules.proposed.yaml"),
-      active: active.rules,
-      proposed: proposed.rules,
-    });
-  });
-
-  app.post("/api/v1/rules/proposed", async (c) => {
-    const rule = await parseBody(c, CreateProposedRuleRequestSchema);
-    const result = await appendProposedRule(host.config.configDir, ruleProposalInput(rule));
-    return ok(c, result.rule, 201);
-  });
-
-  app.delete("/api/v1/rules/proposed/:ruleId", async (c) => {
-    const ruleId = c.req.param("ruleId");
-    const result = await deleteProposedRule(host.config.configDir, ruleId);
-    return ok(c, { ruleId, removed: true, remaining: result.remaining });
-  });
-
-  app.patch("/api/v1/rules/active/:ruleId", async (c) => {
-    const ruleId = c.req.param("ruleId");
-    const body = await parseBody(c, UpdateActiveRuleRequestSchema);
-    const result = await updateActiveRule(host.config.configDir, ruleId, body);
-    await host.reload({ rules: true });
-    return ok(c, { file: result.file, rule: result.rule, rules: result.rules });
-  });
-
-  app.post("/api/v1/rules/analyze", async (c) => {
-    const body = await parseBody(c, AnalyzeRulesRequestSchema);
-    const analysis = await host.runtime.evolution.analyze({
-      ...(body.minSamples !== undefined ? { minSamples: body.minSamples } : {}),
-      ...(body.sampleLimit !== undefined ? { sampleLimit: body.sampleLimit } : {}),
-      ...(body.preferenceLimit !== undefined ? { preferenceLimit: body.preferenceLimit } : {}),
-    });
-    const candidatesResult = body.writeCandidates
-      ? await host.runtime.evolution.writeCandidates(analysis.candidates, {
-          includeBroad: body.includeBroad ?? false,
-        })
-      : undefined;
-    return ok(c, {
-      analysis,
-      ...(candidatesResult ? { candidatesResult } : {}),
-    });
-  });
-
-  app.post("/api/v1/rules/test", async (c) => {
-    const body = await parseBody(c, TestRulesRequestSchema);
-    return ok(
-      c,
-      await host.runtime.evolution.replay({
-        ...(body.sampleLimit !== undefined ? { sampleLimit: body.sampleLimit } : {}),
-      }),
-    );
-  });
-
-  app.post("/api/v1/rules/promote", async (c) => {
-    const body = await parseBody(c, PromoteRulesRequestSchema);
-    const result = await host.runtime.evolution.promote({
-      ...(body.ids ? { ids: body.ids } : {}),
-      ...(body.allowConflicts !== undefined ? { allowConflicts: body.allowConflicts } : {}),
-      ...(body.dryRun !== undefined ? { dryRun: body.dryRun } : {}),
-      ...(body.sampleLimit !== undefined ? { sampleLimit: body.sampleLimit } : {}),
-      ...(body.position ? { position: body.position } : {}),
-      ...(body.beforeRuleId ? { beforeRuleId: body.beforeRuleId } : {}),
-    });
-    await host.reload({ rules: true });
-    return ok(c, result);
-  });
+  registerRuleRoutes(app, host);
 
   app.get("/api/v1/feedback", (c) => {
     const query = parseQuery(c, FeedbackQuerySchema);
@@ -1319,6 +1213,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       });
 
       let settled = false;
+      let waitingForApproval = false;
       const pending = host.copilot
         .sendMessage(sessionId, body.content)
         .then((result) => ({ ok: true as const, result }))
@@ -1342,10 +1237,21 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
           event: "copilot",
           data: JSON.stringify(next.event),
         });
-        if (next.done) break;
+        if (next.done) {
+          waitingForApproval = next.event.type === "approval.requested";
+          break;
+        }
       }
 
       if (aborted) {
+        unsubscribe();
+        return;
+      }
+
+      // A pending approval keeps the pi tool call alive; do not hold the SSE
+      // connection open until the user resolves it. The next message stream
+      // resumes with tool.start/message.delta/session.done events.
+      if (waitingForApproval) {
         unsubscribe();
         return;
       }

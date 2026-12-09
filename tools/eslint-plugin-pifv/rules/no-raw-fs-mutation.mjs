@@ -23,6 +23,9 @@ function isExempt(relPath) {
   if (isTestFile(relPath)) return true;
   if (relPath.startsWith("packages/fs-guard/src/")) return true;
   if (relPath === "packages/shared/src/atomic-write.ts") return true;
+  // Cross-process coordination: atomic lock files and daemon handoff markers.
+  if (relPath === "packages/shared/src/process-lock.ts") return true;
+  if (relPath === "packages/shared/src/daemon-control.ts") return true;
   return false;
 }
 

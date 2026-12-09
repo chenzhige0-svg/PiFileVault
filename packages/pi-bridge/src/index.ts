@@ -5,3 +5,4 @@ export * from "./pi-decision.js";
 export * from "./pi-runtime-host.js";
 export * from "./pi-sdk-session.js";
 export { listZipEntries, type ZipEntry } from "./router-tools.js";
+export * from "./structured-extraction.js";

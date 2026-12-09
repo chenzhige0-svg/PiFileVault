@@ -45,6 +45,7 @@ export type SidecarRequest =
       op: "probe_archive";
       path: string;
       entry?: string;
+      entryOffset?: number;
       maxChars?: number;
     }
   | {

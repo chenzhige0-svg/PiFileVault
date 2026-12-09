@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { isInsideRoot } from "@pifv/shared";
 
-import { FsGuardError } from "./errors.js";
+import { errorCode, FsGuardError } from "./errors.js";
 
 function normalized(value: string): string {
   const resolved = path.resolve(value);
@@ -78,6 +78,26 @@ export async function assertNoSymlinkEscape(target: string, root: string): Promi
       { target, resolved: realCursor, root: realRoot },
     );
   }
+}
+
+/** Reject aliases inside a configured root, including links to other allowed files. */
+export async function resolveDirectPath(value: string, roots: string[]): Promise<string> {
+  if (process.platform === "win32" && (/^[\\/]{2}[?.][\\/]/.test(value) || value.slice(2).includes(":"))) {
+    throw new FsGuardError("INVALID_PATH", `Device paths and alternate streams are not supported: ${value}`);
+  }
+  const resolved = assertInsideRoots(value, roots);
+  const root = findContainingRoot(resolved, roots);
+  if (!root) throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `Path has no allowed root: ${resolved}`);
+  await assertNoSymlinkEscape(resolved, root);
+  for (let cursor = resolved; ; cursor = path.dirname(cursor)) {
+    const info = await lstat(cursor).catch((error: unknown) => {
+      if (errorCode(error) !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (info?.isSymbolicLink()) throw new FsGuardError("INVALID_PATH", `Symbolic link: ${cursor}`);
+    if (cursor === path.resolve(root) || path.dirname(cursor) === cursor) break;
+  }
+  return resolved;
 }
 
 export async function pathExists(value: string): Promise<boolean> {

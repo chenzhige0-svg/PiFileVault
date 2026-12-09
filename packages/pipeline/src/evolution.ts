@@ -17,80 +17,8 @@ import {
 } from "@pifv/shared";
 import type { DecisionSample, Ledger, UndoCounterExample } from "@pifv/fs-guard";
 
+import { archiveEvidence, escapeRegExp, isBroadCandidate, mineContentPatterns } from "./content-patterns.js";
 import { RuleMatcher } from "./rules.js";
-
-/**
- * Formats whose meaning lives in the content, not the container. An
- * extension-only Tier-1 rule for these would hijack every PDF/DOCX/photo, so
- * analysis emits them as broad candidates unless a name pattern or source
- * scope narrows them.
- */
-const AMBIGUOUS_EXTENSIONS = new Set([
-  ".pdf",
-  ".doc",
-  ".docx",
-  ".odt",
-  ".rtf",
-  ".xls",
-  ".xlsx",
-  ".ods",
-  ".csv",
-  ".ppt",
-  ".pptx",
-  ".odp",
-  ".txt",
-  ".md",
-  ".markdown",
-  ".rst",
-  ".log",
-  ".zip",
-  ".7z",
-  ".rar",
-  ".tar",
-  ".gz",
-  ".bz2",
-  ".xz",
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".gif",
-  ".bmp",
-  ".webp",
-  ".tif",
-  ".tiff",
-  ".heic",
-  ".mp3",
-  ".wav",
-  ".flac",
-  ".m4a",
-  ".aac",
-  ".ogg",
-  ".opus",
-  ".mp4",
-  ".mkv",
-  ".mov",
-  ".avi",
-  ".webm",
-  ".wmv",
-  ".flv",
-  ".ts",
-  ".tsx",
-  ".js",
-  ".jsx",
-  ".py",
-  ".rs",
-  ".go",
-  ".java",
-  ".c",
-  ".cpp",
-  ".h",
-  ".hpp",
-  ".cs",
-  ".rb",
-  ".php",
-  ".sh",
-  ".ps1",
-]);
 
 export interface PatternCandidate {
   key: string;
@@ -104,6 +32,8 @@ export interface PatternCandidate {
   fileExt: string;
   mime: string;
   namePattern?: string;
+  contentPattern?: string;
+  archiveEntries?: string[];
   sourceIds?: string[];
   strategy?: SourceStrategy;
   broad: boolean;
@@ -227,16 +157,6 @@ function mode(values: readonly string[]): string | undefined {
   return [...counts.entries()].sort((left, right) => right[1] - left[1])[0]?.[0];
 }
 
-function isBroadCandidate(
-  fileExt: string,
-  namePattern: string | undefined,
-  sourceIds: string[] | undefined,
-): boolean {
-  if (namePattern || sourceIds?.length) return false;
-  if (!fileExt) return true;
-  return AMBIGUOUS_EXTENSIONS.has(fileExt.toLowerCase());
-}
-
 function normalizeSourceIds(ids: Iterable<string>): string[] | undefined {
   const unique = [...new Set(ids)];
   return unique.length > 0 ? unique : undefined;
@@ -251,7 +171,8 @@ function profileFor(sample: DecisionSample, sandboxRoot: string) {
     size: sample.size ?? 0,
     sha256: "0".repeat(64),
     textPreview: sample.textPreview ?? "",
-    metadata: { mtimeMs: sample.createdAt },
+    metadata: { mtimeMs: sample.createdAt, entries: archiveEvidence(sample) },
+    ...(sample.sourceContext ? { sourceContext: sample.sourceContext } : {}),
     warnings: [],
   };
 }
@@ -268,10 +189,6 @@ function undoProfileFor(undo: UndoCounterExample, sandboxRoot: string) {
     metadata: { mtimeMs: undo.createdAt },
     warnings: [],
   };
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function sampleCostStats(samples: readonly DecisionSample[]): {
@@ -336,6 +253,10 @@ function subClusterByTokens(
 function increment(counts: Record<string, number>, key: string | undefined): void {
   if (!key) return;
   counts[key] = (counts[key] ?? 0) + 1;
+}
+
+function replayMatch(matcher: RuleMatcher, profile: ReturnType<typeof profileFor>, sourceId?: string) {
+  return matcher.matchTier1(profile, "move", sourceId) ?? matcher.matchTier1_5(profile, "move", sourceId);
 }
 
 /**
@@ -427,15 +348,22 @@ export class RuleEvolutionService {
   private analyzeTier2(samples: DecisionSample[], minSamples: number): PatternCandidate[] {
     const sourceById = new Map(this.config.sources.sources.map((source) => [source.id, source]));
     const groups = new Map<string, Tier2Group>();
-
+    const scope = (sample: DecisionSample) =>
+      sample.sourceId && sourceById.get(sample.sourceId)?.kind === "l2" ? sample.sourceId : "";
+    const format = (sample: DecisionSample) => sample.fileExt.toLowerCase() || "<noext>";
+    const groupKey = (sample: DecisionSample) =>
+      `${format(sample)}|${sample.targetDir.toLowerCase()}|${scope(sample) || "*"}`;
+    const content = mineContentPatterns(
+      samples,
+      groupKey,
+      (sample) => `${format(sample)}|${scope(sample)}`,
+      minSamples,
+    );
     for (const sample of samples) {
       if (!isWorkspaceTargetDir(sample.targetDir)) continue;
-      const source = sample.sourceId ? sourceById.get(sample.sourceId) : undefined;
-      const sourceKind = source?.kind;
-      // Scope a rule to one L2 cache; L1 sources share the global rule space.
-      const scopedSource = sourceKind === "l2" && sample.sourceId ? sample.sourceId : "";
+      const scopedSource = scope(sample);
       const fileExt = sample.fileExt.toLowerCase();
-      const key = `${fileExt || "<noext>"}|${sample.targetDir.toLowerCase()}|${scopedSource || "*"}`;
+      const key = groupKey(sample);
       let group = groups.get(key);
       if (!group) {
         group = {
@@ -474,6 +402,7 @@ export class RuleEvolutionService {
         clusterSamples: DecisionSample[],
         namePattern: string | undefined,
         clusterToken: string | undefined,
+        evidence?: { contentPattern: string } | { archiveEntries: string[] },
       ): void => {
         const names = clusterSamples.map((sample) => sample.fileName);
         const mime = group.mimeSet.size === 1 ? ([...group.mimeSet][0] ?? "") : "";
@@ -481,9 +410,10 @@ export class RuleEvolutionService {
           mode(
             [...group.categorySet.entries()].flatMap(([name, count]) => Array<string>(count).fill(name)),
           ) ?? categoryFromTargetDir(group.targetDir);
-        const broad = isBroadCandidate(group.fileExt, namePattern, sourceIds);
+        const broad = !evidence && isBroadCandidate(group.fileExt, namePattern, sourceIds);
         const costStats = sampleCostStats(clusterSamples);
         const reasons = [`${clusterSamples.length} Tier-2 decision(s) landed in ${group.targetDir}`];
+        if (evidence) reasons.push("recurring Tier-1.5 signal exclusive to this destination in the sample");
         if (group.fileExt) reasons.push(`extension ${group.fileExt}`);
         if (namePattern) reasons.push(`shared filename token: ${namePattern}`);
         if (sourceIds) reasons.push(`scoped to source(s) ${sourceIds.join(", ")}`);
@@ -506,6 +436,7 @@ export class RuleEvolutionService {
           sampleFileNames: names.slice(0, 20),
           fileExt: group.fileExt,
           mime,
+          ...evidence,
           ...(namePattern ? { namePattern } : {}),
           ...(sourceIds ? { sourceIds } : {}),
           broad,
@@ -517,6 +448,10 @@ export class RuleEvolutionService {
         });
       };
 
+      for (const { signal, samples: matches } of content.get(group.key) ?? []) {
+        const { key, ...evidence } = signal;
+        emitCandidate(matches, undefined, key, evidence);
+      }
       if (clusters.length === 0) {
         emitCandidate(group.samples, undefined, undefined);
       } else {
@@ -569,6 +504,8 @@ export class RuleEvolutionService {
           ...(candidate.fileExt ? { extensions: [candidate.fileExt] } : {}),
           ...(candidate.mime ? { mimePrefixes: [candidate.mime] } : {}),
           ...(candidate.namePattern ? { namePattern: candidate.namePattern } : {}),
+          ...(candidate.contentPattern ? { contentPattern: candidate.contentPattern } : {}),
+          ...(candidate.archiveEntries ? { archiveEntries: candidate.archiveEntries } : {}),
           ...(candidate.sourceIds ? { sourceIds: candidate.sourceIds } : {}),
           ...(candidate.strategy && candidate.strategy !== "lifecycle-archive"
             ? { strategy: candidate.strategy }
@@ -629,8 +566,8 @@ export class RuleEvolutionService {
     for (const sample of samples) {
       if (sample.size === undefined) sizeUnknown += 1;
       const profile = profileFor(sample, this.config.agent.sandbox.root);
-      const activePlan = activeMatcher.match(profile, "move", sample.sourceId);
-      const combinedPlan = combinedMatcher.match(profile, "move", sample.sourceId);
+      const activePlan = replayMatch(activeMatcher, profile, sample.sourceId);
+      const combinedPlan = replayMatch(combinedMatcher, profile, sample.sourceId);
 
       if (activePlan) {
         activeMatched += 1;
@@ -714,7 +651,8 @@ export class RuleEvolutionService {
       combined: { matched: combinedMatched, newHits, byRule: combinedByRule },
       proposals: proposals.filter((proposal) => proposedIds.has(proposal.ruleId)),
       totalConflicts: proposals.reduce(
-        (total, proposal) => total + proposal.shadowed + (proposal.undoConflicts ?? 0),
+        (total, proposal) =>
+          total + proposal.shadowed + proposal.expectedMismatches + (proposal.undoConflicts ?? 0),
         0,
       ),
       warnings,
@@ -731,10 +669,11 @@ export class RuleEvolutionService {
       : replay.proposals;
     const shadowedConflicts = relevant.reduce((total, proposal) => total + proposal.shadowed, 0);
     const undoConflicts = relevant.reduce((total, proposal) => total + (proposal.undoConflicts ?? 0), 0);
-    const conflicts = shadowedConflicts + undoConflicts;
+    const mismatches = relevant.reduce((total, proposal) => total + proposal.expectedMismatches, 0);
+    const conflicts = shadowedConflicts + undoConflicts + mismatches;
     if (conflicts > 0 && !options.allowConflicts) {
       throw new ConfigError(
-        `Replay found ${conflicts} conflict(s) (${shadowedConflicts} shadowed, ${undoConflicts} undo regression). ` +
+        `Replay found ${conflicts} conflict(s) (${shadowedConflicts} shadowed, ${undoConflicts} undo regression, ${mismatches} historical mismatch). ` +
           "Run `pifv rules test` and either edit the proposal or pass --allow-conflicts deliberately.",
       );
     }

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ignoreExpectedError, type LoadedConfig } from "@pifv/shared";
+import { ignoreExpectedError, l3SkillRoots, type LoadedConfig } from "@pifv/shared";
 
 export interface CopilotOptions {
   config: LoadedConfig;
@@ -71,13 +71,12 @@ export function buildCopilotLaunch(options: CopilotOptions): CopilotLaunch {
 
   // Pass the skills root directory (not a frozen list of SKILL.md files) so
   // pi's `/reload` re-scans newly scaffolded skills under both --approve and --no-approve.
-  const skillsDir = path.join(config.repoRoot, "extensions", "skills");
-  const skills = [...(existsSync(skillsDir) ? [skillsDir] : []), ...(options.extraSkills ?? [])];
+  const skills = l3SkillRoots(config.repoRoot, options.extraSkills ?? []);
   const pi = config.agent.router.pi;
   const args = [
     options.approve ? "--approve" : "--no-approve",
-    // Explicit -e still loads under --no-extensions. Disabling discovery
-    // avoids loading .pi/extensions/pifv.ts twice in the managed session.
+    // The explicit PiFileVault host scans user command manifests on first load and /reload.
+    // Keep native executable extension discovery off in the managed session.
     "--no-extensions",
     "-e",
     extension,

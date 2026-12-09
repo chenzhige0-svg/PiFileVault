@@ -25,7 +25,14 @@ import {
   type SourcePolicy,
   type TransactionRecord,
 } from "@pifv/shared";
-import { FsGuardError, findContainingRoot, pathExists, type FileExecutor, type Ledger } from "@pifv/fs-guard";
+import {
+  FsGuardError,
+  findContainingRoot,
+  pathExists,
+  WorkflowStore,
+  type FileExecutor,
+  type Ledger,
+} from "@pifv/fs-guard";
 import type { RouterInput, SemanticRouter } from "@pifv/pi-bridge";
 
 import { ContextAssembler } from "./context.js";
@@ -194,6 +201,14 @@ export class FilePipeline {
     return [...this.config.sources.sources];
   }
 
+  updateSourcePolicies(sources: LoadedConfig["sources"]): void {
+    this.config.sources = sources;
+    const roots = sources.sources
+      .filter((source) => source.enabled || source.kind === "l2")
+      .map((source) => source.root);
+    this.executor.setAllowedSourceRoots([...this.config.agent.sandbox.allowedRoots, ...roots]);
+  }
+
   /**
    * Re-reads rules.yaml and taxonomy.md when their mtime/size changed. The
    * watch daemon calls process() for every file, so a zero-token rule added
@@ -242,11 +257,7 @@ export class FilePipeline {
             routerMode: this.config.agent.router.mode,
           },
         });
-        this.config.sources = reloaded.sources;
-        const sourceRoots = reloaded.sources.sources
-          .filter((source) => source.enabled || source.kind === "l2")
-          .map((source) => source.root);
-        this.executor.setAllowedSourceRoots([...this.config.agent.sandbox.allowedRoots, ...sourceRoots]);
+        this.updateSourcePolicies(reloaded.sources);
         appliedSources = true;
       } catch (cause) {
         error = `sources.yaml reload failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -341,6 +352,11 @@ export class FilePipeline {
     const dryRun = options.dryRun ?? this.config.agent.dryRun;
     const policy = this.resolvePolicy(resolved, options.sourceId);
     const queueSourceId = options.sourceId ? policy.id : undefined;
+    const workspace = path.join(this.config.agent.sandbox.root, this.config.agent.sandbox.workspaceDir);
+    if (isInsideRoot(workspace, resolved) && new WorkflowStore(this.ledger).ownsOutput(resolved)) {
+      if (queueSourceId && !dryRun) this.ledger.completeTask(resolved, queueSourceId);
+      return { status: "skipped", tier: 0, reason: "Managed workflow output", policy };
+    }
 
     const currentAttempts =
       queueSourceId && !dryRun ? (this.ledger.getTask(resolved, queueSourceId)?.attempts ?? 0) : 0;
@@ -480,7 +496,9 @@ export class FilePipeline {
     const lstatInfo = options.entryType ? undefined : await lstat(filePath).catch(() => undefined);
     const entryType: "file" | "directory" =
       options.entryType ?? (lstatInfo?.isDirectory() ? "directory" : "file");
-    const sourceAdapter = options.sourceContext ? undefined : sourceAdapterFor(policy);
+    // A queued event may carry context from an earlier custom adapter mount.
+    const currentContext = policy.customAdapter ? undefined : options.sourceContext;
+    const sourceAdapter = currentContext ? undefined : sourceAdapterFor(policy);
 
     // Tier 0: ignored noise and in-progress downloads.
     if (
@@ -534,8 +552,8 @@ export class FilePipeline {
       };
     }
     const adapterReason =
-      options.sourceContext?.entryClass === "protected"
-        ? `protected by source adapter: ${options.sourceContext.classificationReason ?? "adapter filter"}`
+      currentContext?.entryClass === "protected"
+        ? `protected by source adapter: ${currentContext.classificationReason ?? "adapter filter"}`
         : entryType === "file" && sourceAdapter?.shouldIgnore(filePath)
           ? `ignored by source adapter (${policy.adapter}): ${name}`
           : entryType === "directory" && sourceAdapter?.shouldIgnoreDirectory(filePath)
@@ -560,7 +578,7 @@ export class FilePipeline {
     const sourceContext = await resolveSourceContext({
       policy,
       filePath,
-      ...(options.sourceContext ? { context: options.sourceContext } : {}),
+      ...(currentContext ? { context: currentContext } : {}),
       ...(sourceAdapter ? { adapter: sourceAdapter } : {}),
       ...(sourceMtimeMs !== undefined ? { mtimeMs: sourceMtimeMs } : {}),
       size: basic.size,
@@ -1057,8 +1075,8 @@ export class FilePipeline {
         ...(review && isNewDir && suggestedDir ? { suggestedNewDir: suggestedDir } : {}),
       };
 
-      const result = await this.executor.execute(
-        buildExecuteRequest({
+      const result = await this.executor.execute({
+        ...buildExecuteRequest({
           profile,
           plan,
           policy,
@@ -1074,7 +1092,8 @@ export class FilePipeline {
           tier,
           ...(latencyMs !== undefined ? { latencyMs } : {}),
         }),
-      );
+        postArchive: true,
+      });
 
       if (policy.kind === "l2" && !dryRun && typeof source.metadata.mtimeMs === "number") {
         this.ledger.recordSourceFingerprint({

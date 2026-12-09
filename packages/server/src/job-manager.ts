@@ -21,6 +21,8 @@ type StartScanRequest = z.infer<typeof StartScanRequestSchema>;
 export interface JobManagerOptions {
   getRuntime: () => PipelineRuntime;
   events: EventBus;
+  /** Shared cross-process lease with the TUI L3 session. */
+  withMutationLock?: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
 function emptyCounts(): JobRecord["counts"] {
@@ -78,12 +80,14 @@ function buildScanHooks(runtime: PipelineRuntime, adapterCache: Map<string, Sour
 export class JobManager {
   private readonly getRuntime: () => PipelineRuntime;
   private readonly events: EventBus;
+  private readonly withMutationLock?: <T>(operation: () => Promise<T>) => Promise<T>;
   private readonly jobs = new Map<string, JobRecord>();
   private readonly controllers = new Map<string, AbortController>();
 
   constructor(options: JobManagerOptions) {
     this.getRuntime = options.getRuntime;
     this.events = options.events;
+    this.withMutationLock = options.withMutationLock;
   }
 
   list(): JobRecord[] {
@@ -171,40 +175,44 @@ export class JobManager {
 
     const adapterCache = new Map<string, SourceAdapter>();
     try {
-      const report: ScanDirectoryReport = await scanDirectory(runtime, {
-        dir: job.dir,
-        ...(request.sourceId ? { sourceId: request.sourceId } : {}),
-        dryRun: job.dryRun,
-        ...(request.concurrency !== undefined ? { concurrency: request.concurrency } : {}),
-        ...(request.maxFiles !== undefined ? { maxFiles: request.maxFiles } : {}),
-        signal: controller.signal,
-        hooks: buildScanHooks(runtime, adapterCache),
-        onDiscovered: (summary) => {
-          job.total = summary.total;
-          this.emit(job);
-        },
-        onProgress: (event) => {
-          job.completed = event.completed;
-          job.processed = event.completed;
-          job.currentFile = event.outcome.file;
-          switch (event.outcome.status) {
-            case "applied":
-              job.counts.applied += 1;
-              break;
-            case "planned":
-              job.counts.planned += 1;
-              break;
-            case "skipped":
-            case "ignored":
-              job.counts.skipped += 1;
-              break;
-            case "failed":
-              job.counts.failed += 1;
-              break;
-          }
-          this.emit(job);
-        },
-      });
+      const scan = () =>
+        scanDirectory(runtime, {
+          dir: job.dir,
+          ...(request.sourceId ? { sourceId: request.sourceId } : {}),
+          dryRun: job.dryRun,
+          ...(request.concurrency !== undefined ? { concurrency: request.concurrency } : {}),
+          ...(request.maxFiles !== undefined ? { maxFiles: request.maxFiles } : {}),
+          signal: controller.signal,
+          hooks: buildScanHooks(runtime, adapterCache),
+          onDiscovered: (summary) => {
+            job.total = summary.total;
+            this.emit(job);
+          },
+          onProgress: (event) => {
+            job.completed = event.completed;
+            job.processed = event.completed;
+            job.currentFile = event.outcome.file;
+            switch (event.outcome.status) {
+              case "applied":
+                job.counts.applied += 1;
+                break;
+              case "planned":
+                job.counts.planned += 1;
+                break;
+              case "skipped":
+              case "ignored":
+                job.counts.skipped += 1;
+                break;
+              case "failed":
+                job.counts.failed += 1;
+                break;
+            }
+            this.emit(job);
+          },
+        });
+      const report: ScanDirectoryReport = this.withMutationLock
+        ? await this.withMutationLock(scan)
+        : await scan();
       job.report = report;
       job.total = report.total;
       job.processed = report.processed;

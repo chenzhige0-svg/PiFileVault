@@ -36,6 +36,7 @@ description: Classify invoices and receipts into Workspace/Finance. Use when the
 ---
 
 # Invoice triage
+
 ...
 ```
 
@@ -73,3 +74,20 @@ cover frontmatter triggers, thin descriptions and oversized files.
 
 Avoid skills that batch-move an entire third-party directory or that bypass the
 ledger. The value of L3 is local knowledge, not unchecked filesystem power.
+
+## 受控脚本和生命周期
+
+`list_skills` 显示 Skill 状态。`update_skill` 可以修改 `SKILL.md`、保存 JSON 脚本，或在确认后停用、移除和恢复 Skill。停用和移除会保留可恢复的目录。在 pi 运行 `/reload` 刷新可用命令。
+
+用 `update_skill` 的 `save-script` 操作保存 `scripts/<id>.json`，再用 `test_skill` 回放。`run_skill_script` 每次会审计 Skill 和脚本。脚本可匹配输入文本、查看 Workspace 内文件元数据，或生成文件计划。
+
+```json
+{
+  "version": 1,
+  "operation": "match-text",
+  "keywords": ["receipt"],
+  "examples": [{ "text": "Receipt 34", "matches": ["receipt"] }]
+}
+```
+
+`inspect-files` 接收 Workspace 相对路径。`plan-files` 另需 `action`、`targetDir` 和 `reason`。它输出 `actions`，可交给 `stage_custom_plan` 预览和暂存，再由 `apply_plan` 请求确认。脚本执行环境只提供合同中声明的操作。

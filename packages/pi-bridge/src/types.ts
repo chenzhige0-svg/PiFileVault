@@ -1,3 +1,4 @@
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type {
   ActionPlan,
   DirectoryGovernanceConfig,
@@ -112,6 +113,10 @@ export interface PiSessionEvent {
   type?: string;
   aborted?: boolean;
   toolName?: string;
+  toolCallId?: string;
+  args?: unknown;
+  result?: unknown;
+  isError?: boolean;
   parentToolCallId?: string;
   message?: {
     role?: string;
@@ -170,6 +175,8 @@ export interface PiSessionRequest {
   /** Foreign source roots explicitly blocked even if nested inside sandboxRoot. */
   excludedRoots?: string[];
   tools: boolean;
+  /** L3 tool definitions supplied by the caller (Web Copilot / headless agent). */
+  customTools?: ToolDefinition[];
   /** Cache-stable system prompt for this classification. */
   systemPrompt?: string;
   /** Optional read-only ledger lookup injected by the runtime host. */
@@ -180,6 +187,8 @@ export interface PiSessionRequest {
 
 export interface PiSessionFactory {
   (request: PiSessionRequest): Promise<PiSessionHandle>;
+  /** Re-scan skill roots so newly scaffolded skills appear in later prompts. */
+  reload?(): Promise<void>;
   close?(): Promise<void>;
 }
 

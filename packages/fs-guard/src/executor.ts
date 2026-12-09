@@ -1,16 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 
-import type {
-  CacheObservationRecord,
-  ConcreteSourceStrategy,
-  FeedbackEvent,
-  OperationRecord,
-  TransactionRecord,
-} from "@pifv/shared";
-import { ignoreExpectedError, isInsideRoot, isSafeRelativePath, toPosixPath } from "@pifv/shared";
+import type { ConcreteSourceStrategy, FeedbackEvent, OperationRecord, TransactionRecord } from "@pifv/shared";
+import { ignoreExpectedError, isInsideRoot, toPosixPath } from "@pifv/shared";
 
+import { quarantineCacheFile } from "./cache-quarantine.js";
 import { FsGuardError } from "./errors.js";
 import {
   computeDirectoryManifestDigest,
@@ -33,6 +28,16 @@ import {
   uniqueDirectoryDestinationPath,
 } from "./paths.js";
 import { writeZipArchive } from "./zip-archive.js";
+import { VaultBatchExecutor } from "./vault-batch.js";
+import {
+  prepareVaultBatch,
+  VAULT_BATCH_ADAPTER,
+  type VaultBatchPlan,
+  type VaultBatchRequest,
+  type VaultBatchScope,
+} from "./vault-batch-plan.js";
+import { undoWorkflowOutput } from "./workflow-output.js";
+import { WorkflowStore } from "./workflow-store.js";
 
 export interface FileExecutorOptions {
   ledger: Ledger;
@@ -43,7 +48,11 @@ export interface FileExecutorOptions {
   /** Used to persist sandbox-relative routing directories in feedback. */
   sandboxRoot?: string;
   trashDirName?: string;
+  workspaceDir?: string;
+  vaultProtectedRoots?: string[];
 }
+
+type VaultSourceRoots = Pick<VaultBatchScope, "readableRoots" | "mutableSourceRoots">;
 
 import type {
   ExecuteFileRequest,
@@ -84,6 +93,8 @@ export class FileExecutor {
   private allowedSourceRoots: string[];
   private readonly sandboxRoot: string;
   private readonly trashDirName: string;
+  private readonly workspaceDir: string;
+  private readonly vaultProtectedRoots: string[];
   private readonly recentMutations = new Map<string, number>();
 
   constructor(options: FileExecutorOptions) {
@@ -101,6 +112,37 @@ export class FileExecutor {
     }
     this.sandboxRoot = path.resolve(options.sandboxRoot ?? firstAllowedRoot);
     this.trashDirName = options.trashDirName ?? "_Trash";
+    this.workspaceDir = options.workspaceDir ?? "Workspace";
+    this.vaultProtectedRoots = options.vaultProtectedRoots ?? [];
+  }
+
+  private vaultScope(roots?: VaultSourceRoots): VaultBatchScope {
+    const allowed = (values: string[]) =>
+      values.filter((value) => findContainingRoot(value, this.allowedSourceRoots));
+    return {
+      sandboxRoot: this.sandboxRoot,
+      workspaceRoot: path.join(this.sandboxRoot, this.workspaceDir),
+      trashRoot: path.join(this.sandboxRoot, this.trashDirName),
+      allowedRoots: this.allowedRoots,
+      readableRoots: allowed(roots?.readableRoots ?? []),
+      mutableSourceRoots: allowed(roots?.mutableSourceRoots ?? []),
+      protectedRoots: this.vaultProtectedRoots,
+    };
+  }
+
+  previewVaultBatch(request: VaultBatchRequest, roots?: VaultSourceRoots): Promise<VaultBatchPlan> {
+    return prepareVaultBatch(request, this.vaultScope(roots));
+  }
+
+  executeVaultBatch(plan: VaultBatchPlan, roots?: VaultSourceRoots): Promise<TransactionRecord> {
+    return new VaultBatchExecutor(this.ledger, this.vaultScope(roots), (file) =>
+      this.recordMutation(file),
+    ).apply(plan);
+  }
+
+  writeArtifact(plan: VaultBatchPlan): Promise<TransactionRecord> {
+    if (plan.request.kind !== "artifact") throw new Error("writeArtifact requires a staged artifact");
+    return this.executeVaultBatch(plan);
   }
 
   private recordMutation(filePath: string | undefined | null): void {
@@ -473,50 +515,50 @@ export class FileExecutor {
       }
 
       const finalPath = primaryResult.dstPath;
-      this.ledger.setTransactionStatus(txId, "applied", {
-        ...(hardlinkFallbackUsed
-          ? {
-              notes: [request.notes, "hardlink fallback: verified copy (link unavailable)"]
-                .filter(Boolean)
-                .join(" | ")
-                .slice(0, 1_000),
-            }
-          : {}),
+      const storedHash = isZip ? (appliedOps[0]?.hashAfter ?? hashBefore) : hashBefore;
+      const storedSize =
+        isZip && finalPath
+          ? await stat(finalPath).then(
+              (info) => info.size,
+              () => sourceSizeBytes,
+            )
+          : sourceSizeBytes;
+      this.ledger.transaction(() => {
+        if (!request.review)
+          this.ledger.recordFile({
+            path: finalPath ?? sourceResolved,
+            sha256: storedHash,
+            size: storedSize,
+            mime:
+              request.mime ??
+              (isZip
+                ? "application/zip"
+                : entryType === "directory"
+                  ? "inode/directory"
+                  : "application/octet-stream"),
+            ext: isZip ? ".zip" : entryType === "directory" ? "" : path.extname(sourceResolved).toLowerCase(),
+            txId,
+            ...(request.sourceId ? { sourceId: request.sourceId } : {}),
+            sourcePath: request.originalSourcePath ?? sourceResolved,
+            ...(request.sourceContext ? { sourceContext: request.sourceContext } : {}),
+            ...(request.category ? { category: request.category } : {}),
+            ...(request.tags?.length ? { tags: request.tags } : {}),
+            ...(request.summary ? { summary: request.summary } : {}),
+            ...(request.displayTitle ? { displayTitle: request.displayTitle } : {}),
+            ...(request.project ? { project: request.project } : {}),
+            ...(request.originalName ? { originalName: request.originalName } : {}),
+          });
+        const notes = hardlinkFallbackUsed
+          ? [request.notes, "hardlink fallback: verified copy (link unavailable)"]
+              .filter(Boolean)
+              .join(" | ")
+              .slice(0, 1_000)
+          : undefined;
+        this.ledger.setTransactionStatus(txId, "applied", notes ? { notes } : {});
+        if (request.postArchive && !request.review && finalPath && entryType === "file") {
+          new WorkflowStore(this.ledger).recordArchive(txId, storedHash);
+        }
       });
-
-      if (!request.review) {
-        const storedHash = isZip ? (appliedOps[0]?.hashAfter ?? hashBefore) : hashBefore;
-        const storedSize =
-          isZip && finalPath
-            ? await stat(finalPath).then(
-                (info) => info.size,
-                () => sourceSizeBytes,
-              )
-            : sourceSizeBytes;
-        this.ledger.recordFile({
-          path: finalPath ?? sourceResolved,
-          sha256: storedHash,
-          size: storedSize,
-          mime:
-            request.mime ??
-            (isZip
-              ? "application/zip"
-              : entryType === "directory"
-                ? "inode/directory"
-                : "application/octet-stream"),
-          ext: isZip ? ".zip" : entryType === "directory" ? "" : path.extname(sourceResolved).toLowerCase(),
-          txId,
-          ...(request.sourceId ? { sourceId: request.sourceId } : {}),
-          sourcePath: request.originalSourcePath ?? sourceResolved,
-          ...(request.sourceContext ? { sourceContext: request.sourceContext } : {}),
-          ...(request.category ? { category: request.category } : {}),
-          ...(request.tags?.length ? { tags: request.tags } : {}),
-          ...(request.summary ? { summary: request.summary } : {}),
-          ...(request.displayTitle ? { displayTitle: request.displayTitle } : {}),
-          ...(request.project ? { project: request.project } : {}),
-          ...(request.originalName ? { originalName: request.originalName } : {}),
-        });
-      }
 
       const applied: TransactionRecord = {
         ...record,
@@ -544,189 +586,15 @@ export class FileExecutor {
     }
   }
 
-  /**
-   * Explicitly quarantines one confirmed L2 cache entry.
-   *
-   * The file is SHA-256 verified, moved to
-   * `_Trash/<observationDir>/<txId>/`, recorded as a soft-delete transaction,
-   * and registered in `cache_observations` for the observation window. `undo`
-   * restores it like a normal move, which is why no copy is left behind.
-   */
-  async quarantineCacheFile(request: QuarantineCacheFileRequest): Promise<QuarantineCacheFileResult> {
-    if (request.confirmed !== true) {
-      throw new FsGuardError(
-        "CACHE_OBSERVATION_CONFIRM_REQUIRED",
-        "Cache quarantine requires explicit confirmation (confirmed: true)",
-      );
-    }
-    if (request.sourceContext && request.sourceContext.entryClass !== "cache") {
-      throw new FsGuardError(
-        "INVALID_PATH",
-        `Refusing to quarantine a non-cache entry (${request.sourceContext.entryClass ?? "unclassified"})`,
-      );
-    }
-
-    const sourceResolved = assertInsideRoots(request.sourcePath, this.allowedSourceRoots, "cache source");
-    const sourceRoot = findContainingRoot(sourceResolved, this.allowedSourceRoots);
-    if (!sourceRoot) {
-      throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `Cache source has no allowed root: ${sourceResolved}`);
-    }
-    await assertNoSymlinkEscape(sourceResolved, sourceRoot);
-    const sourceInfo = await ensureFile(sourceResolved);
-    if (request.expectedSize !== undefined && request.expectedSize !== sourceInfo.size) {
-      throw new FsGuardError(
-        "SOURCE_CHANGED",
-        `Cache file size changed since review (${request.expectedSize} -> ${sourceInfo.size})`,
-      );
-    }
-    if (request.sourceMtimeMs !== undefined && request.sourceMtimeMs !== sourceInfo.mtimeMs) {
-      throw new FsGuardError("SOURCE_CHANGED", "Cache file mtime changed since review");
-    }
-
-    const hash = await sha256File(sourceResolved);
-    if (request.expectedSha256 && request.expectedSha256 !== hash) {
-      throw new FsGuardError("HASH_MISMATCH", "Cache file hash does not match the reviewed hash", {
-        expected: request.expectedSha256,
-        actual: hash,
-      });
-    }
-
-    const observationDirName = request.observationDirName ?? "cache-observation";
-    if (!isSafeRelativePath(observationDirName)) {
-      throw new FsGuardError(
-        "INVALID_PATH",
-        `observationDirName must be a safe relative path: ${observationDirName}`,
-      );
-    }
-    const txId = request.txId ?? newTxId();
-    const createdAt = Date.now();
-    const observationDays = Math.max(0, request.observationDays ?? 7);
-    const releaseAfter = createdAt + Math.round(observationDays * 86_400_000);
-    const trashDir = path.join(this.sandboxRoot, this.trashDirName, observationDirName, txId);
-    const destination = await uniqueDestinationPath(path.join(trashDir, path.basename(sourceResolved)));
-    const targetDir = toPosixPath(path.relative(this.sandboxRoot, trashDir));
-    const dryRun = request.dryRun ?? false;
-
-    const operation: OperationRecord = {
-      seq: 0,
-      type: "soft-delete",
-      strategy: "move",
-      status: "pending",
-      srcPath: sourceResolved,
-      dstPath: destination,
-      hashBefore: hash,
-      createdAt,
-    };
-    const record: TransactionRecord = {
-      txId,
-      createdAt,
-      status: dryRun ? "planned" : "pending",
-      dryRun,
-      ...(request.sourceId ? { sourceId: request.sourceId } : {}),
-      ...(request.adapterId ? { adapterId: request.adapterId } : {}),
-      category: "CacheObservation",
-      tags: ["cache", "quarantine"],
-      originalName: path.basename(sourceResolved),
-      router: "fallback",
-      ...(request.sourceContext ? { sourceContext: request.sourceContext } : {}),
-      targetDir,
-      review: false,
-      notes: [
-        `cache quarantine: file will be restorable for ${observationDays} day(s)`,
-        ...(request.reason ? [`reason: ${request.reason}`] : []),
-      ]
-        .join(" | ")
-        .slice(0, 1_000),
-      operations: [operation],
-    };
-
-    if (dryRun) {
-      return { record, trashPath: destination, hash, releaseAfter, dryRun: true };
-    }
-
-    this.ledger.createTransaction(record);
-    try {
-      await mkdir(trashDir, { recursive: true });
-      await assertNoSymlinkEscape(trashDir, this.sandboxRoot);
-      const moved = await moveFileVerified(sourceResolved, destination, hash);
-      this.ledger.updateOperation(txId, 0, {
-        status: "done",
-        dstPath: moved.dstPath,
-        hashAfter: moved.hash,
-        error: null,
-      });
-      this.ledger.setTransactionStatus(txId, "applied");
-
-      let manifestPath: string | undefined;
-      try {
-        manifestPath = path.join(trashDir, "manifest.json");
-        await writeFile(
-          manifestPath,
-          JSON.stringify(
-            {
-              txId,
-              createdAt,
-              releaseAfter,
-              observationDays,
-              ...(request.reason ? { reason: request.reason } : {}),
-              files: [
-                {
-                  sourcePath: sourceResolved,
-                  trashPath: moved.dstPath,
-                  sha256: moved.hash,
-                  size: sourceInfo.size,
-                  ...(request.sourceId ? { sourceId: request.sourceId } : {}),
-                  ...(request.sourceContext ? { sourceContext: request.sourceContext } : {}),
-                },
-              ],
-            },
-            null,
-            2,
-          ),
-          "utf8",
-        );
-      } catch {
-        // The transaction and observation row are authoritative; a manifest is
-        // a convenience for offline recovery, not a reason to fail the move.
-        manifestPath = undefined;
-      }
-
-      const observation: CacheObservationRecord = {
-        txId,
-        sourceIds: request.sourceId ? [request.sourceId] : [],
-        observationDir: targetDir,
-        ...(manifestPath ? { manifestPath } : {}),
-        createdAt,
-        releaseAfter,
-        status: "observing",
-        fileCount: 1,
-        totalBytes: sourceInfo.size,
-        ...(request.reason ? { notes: request.reason } : {}),
-      };
-      this.ledger.createCacheObservation(observation);
-
-      // A previous index-only observation pointed at the source path; it is
-      // stale once the file moves into the observation trash.
-      const indexed = this.ledger.findByPath(sourceResolved);
-      if (indexed) this.ledger.removeFileById(indexed.id);
-
-      return {
-        record: {
-          ...record,
-          status: "applied",
-          operations: [{ ...operation, status: "done", dstPath: moved.dstPath, hashAfter: moved.hash }],
-        },
-        trashPath: moved.dstPath,
-        hash,
-        releaseAfter,
-        dryRun: false,
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.ledger.updateOperation(txId, 0, { status: "failed", error: message });
-      this.ledger.setTransactionStatus(txId, "failed", { notes: message });
-      throw error;
-    }
+  /** Quarantines a confirmed L2 cache entry in the reversible observation window. */
+  quarantineCacheFile(request: QuarantineCacheFileRequest): Promise<QuarantineCacheFileResult> {
+    return quarantineCacheFile(request, {
+      ledger: this.ledger,
+      allowedSourceRoots: this.allowedSourceRoots,
+      sandboxRoot: this.sandboxRoot,
+      trashDirName: this.trashDirName,
+      newTxId,
+    });
   }
 
   async undo(txId: string, options: UndoOptions = {}): Promise<UndoResult> {
@@ -742,6 +610,28 @@ export class FileExecutor {
         "TX_NOT_UNDOABLE",
         `Transaction ${txId} is ${record.status} and cannot be undone`,
       );
+    }
+    if (record.adapterId === VAULT_BATCH_ADAPTER) {
+      const scope = this.vaultScope({ readableRoots: [], mutableSourceRoots: this.allowedSourceRoots });
+      return new VaultBatchExecutor(this.ledger, scope, (file) => this.recordMutation(file)).undo(
+        record,
+        options,
+      );
+    }
+    if (record.adapterId === "user-workflow") {
+      const result = undoWorkflowOutput(
+        {
+          ledger: this.ledger,
+          sandboxRoot: this.sandboxRoot,
+          allowedRoots: this.allowedRoots,
+          trashDirName: this.trashDirName,
+        },
+        txId,
+        options,
+      );
+      for (const file of [...result.restored, ...result.trashed, record.operations[0]?.dstPath])
+        this.recordMutation(file);
+      return result;
     }
 
     const restored: string[] = [];

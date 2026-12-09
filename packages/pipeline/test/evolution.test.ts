@@ -144,6 +144,62 @@ describe("rule evolution loop", () => {
     expect(routed.plan.strategy).toBe("copy");
   });
 
+  it("mines a Tier-1.5 preview keyword and replays it without using the filenames", async () => {
+    env = await createTestEnvironment(tempDir, { router: financeRouter() });
+    await mkdir(env.config.configDir, { recursive: true });
+    await writeFile(env.config.paths.rules, "rules: []\n", "utf8");
+    for (const [name, preview] of [
+      ["alfa.txt", "reimbursement amount"],
+      ["bravo.txt", "pending reimbursement"],
+    ]) {
+      const source = path.join(env.sourceRoot, name ?? "");
+      await writeFile(source, preview ?? "", "utf8");
+      const result = mustProcess(await env.pipeline.process(source, { dryRun: false }));
+      expect(result.tier).toBe(2);
+    }
+
+    const evolution = new RuleEvolutionService(env.config, env.ledger);
+    const candidates = (await evolution.analyze()).tier2.filter((candidate) => candidate.contentPattern);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ broad: false, sampleCount: 2 });
+    expect(candidates[0]?.contentPattern).toContain("reimbursement");
+    expect((await evolution.writeCandidates(candidates)).written).toHaveLength(1);
+    expect((await evolution.replay()).proposals[0]).toMatchObject({
+      expectedMatches: 2,
+      expectedMismatches: 0,
+    });
+    await evolution.promote();
+    const next = path.join(env.sourceRoot, "delta.txt");
+    await writeFile(next, "another reimbursement", "utf8");
+    expect(mustProcess(await env.pipeline.process(next, { dryRun: true })).tier).toBe(1.5);
+  });
+
+  it("replays a shared archive entry from recorded manifest previews", async () => {
+    env = await createTestEnvironment(tempDir);
+    await mkdir(env.config.configDir, { recursive: true });
+    await writeFile(env.config.paths.rules, "rules: []\n", "utf8");
+    const destination = path.join(env.sandboxRoot, "Workspace", "Code");
+    for (const file of ["alpha.zip", "bravo.zip"]) {
+      const sourcePath = path.join(env.sourceRoot, file);
+      await writeFile(sourcePath, "synthetic archive fixture", "utf8");
+      await env.executor.execute({
+        sourcePath,
+        targetPath: path.join(destination, file),
+        strategy: "move",
+        targetDir: "Workspace/Code",
+        originalName: file,
+        router: "mock",
+        tier: 2,
+        textPreview: '--- project/package.json ---\n{"name":"example"}',
+      });
+    }
+    const evolution = new RuleEvolutionService(env.config, env.ledger);
+    const candidates = (await evolution.analyze()).tier2.filter((candidate) => candidate.archiveEntries);
+    expect(candidates.map((candidate) => candidate.archiveEntries)).toEqual([["package.json"]]);
+    expect((await evolution.writeCandidates(candidates)).written).toHaveLength(1);
+    expect((await evolution.replay()).proposals[0]).toMatchObject({ expectedMatches: 2 });
+  });
+
   it("refuses to promote when an active rule shadows the proposal", async () => {
     env = await createTestEnvironment(tempDir, { router: financeRouter() });
     await mkdir(env.config.configDir, { recursive: true });

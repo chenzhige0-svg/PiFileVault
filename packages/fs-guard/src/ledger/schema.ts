@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS operations_log (
 );
 CREATE INDEX IF NOT EXISTS idx_operations_tx ON operations_log(tx_id);
 
+CREATE TABLE IF NOT EXISTS vault_batch_index_undo (
+  tx_id TEXT NOT NULL REFERENCES transactions(tx_id),
+  path TEXT NOT NULL,
+  previous_row TEXT,
+  PRIMARY KEY (tx_id, path)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vault_batch_active ON transactions(adapter_id)
+  WHERE adapter_id = 'l3-vault-batch' AND status = 'pending';
+
 CREATE TABLE IF NOT EXISTS task_queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   path TEXT NOT NULL,

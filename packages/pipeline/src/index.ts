@@ -18,3 +18,7 @@ export * from "./plan-store.js";
 export * from "./scan.js";
 export * from "./runtime.js";
 export * from "./source-adapters.js";
+export * from "./source-discovery.js";
+export * from "./workflow-registry.js";
+export * from "./workflow-runner.js";
+export * from "./workflow-worker.js";

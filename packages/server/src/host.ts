@@ -1,11 +1,31 @@
 import path from "node:path";
 
-import { loadProjectConfig, type ConfigOverrides, type LoadedConfig, type RouterMode } from "@pifv/shared";
+import {
+  clearDaemonState,
+  l3SkillRoots,
+  loadProjectConfig,
+  pipelineLockPath,
+  withProcessLock,
+  writeDaemonState,
+  type ConfigOverrides,
+  type DaemonReloadReason,
+  type LoadedConfig,
+  type RouterMode,
+} from "@pifv/shared";
 import { PlanStore, createRuntime, type PipelineRuntime } from "@pifv/pipeline";
+import {
+  createL3ToolDefinitions,
+  errorText as l3ErrorText,
+  resolveInputPath as l3ResolveInputPath,
+  toolText as l3Text,
+  type L3Mutation,
+  type L3ToolDeps,
+} from "@pifv/pi-file-tools";
 import type { CopilotDriver } from "@pifv/api-contract";
 
 import { AuthService } from "./auth.js";
 import { CopilotManager } from "./copilot-manager.js";
+import { DaemonSync } from "./daemon-sync.js";
 import { EventBus } from "./event-bus.js";
 import { JobManager } from "./job-manager.js";
 import { applyStoredPlan } from "./plans.js";
@@ -49,6 +69,8 @@ export class ServerHost {
   private readonly routerMode: RouterMode;
   private readonly overrides: ConfigOverrides;
   private readonly reloadConfig: () => Promise<LoadedConfig>;
+  private readonly secondaryRuntimes = new Map<RouterMode, Promise<PipelineRuntime>>();
+  private readonly daemonSync: DaemonSync;
   private reloadChain: Promise<void> = Promise.resolve();
   private closed = false;
 
@@ -79,17 +101,136 @@ export class ServerHost {
     this.watcher = new WatcherController({
       getRuntime: () => this.runtime,
       events: this.events,
+      withMutationLock: (operation) => this.runExclusive(operation),
       ...(options.retryIntervalMs !== undefined ? { retryIntervalMs: options.retryIntervalMs } : {}),
     });
     this.jobs = new JobManager({
       getRuntime: () => this.runtime,
       events: this.events,
+      withMutationLock: (operation) => this.runExclusive(operation),
     });
+    const l3Tools = createL3ToolDefinitions(this.l3Deps());
     this.copilot = new CopilotManager({
       getRuntime: () => this.runtime,
       events: this.events,
       ...(options.copilotDriver ? { defaultDriver: options.copilotDriver } : {}),
-      applyPlan: (planId, sourcePaths) => applyStoredPlan(this.runtime, this.planStore, planId, sourcePaths),
+      applyPlan: (planId, sourcePaths) =>
+        this.runExclusive(() => applyStoredPlan(this.runtime, this.planStore, planId, sourcePaths)),
+      l3Tools,
+      skillRoots: l3SkillRoots(this.config.repoRoot),
+    });
+    this.daemonSync = new DaemonSync({
+      databasePath: this.config.paths.database,
+      onReload: (reasons, origin) => this.applyDaemonReload(reasons, origin),
+    });
+  }
+
+  private l3Deps(): L3ToolDeps {
+    return {
+      // The effective router may come from the CLI override, not agent.yaml.
+      config: () =>
+        Promise.resolve({
+          ...this.config,
+          agent: {
+            ...this.config.agent,
+            router: { ...this.config.agent.router, mode: this.routerMode },
+          },
+        }),
+      runtimeFor: (mode) => this.runtimeFor(mode),
+      planStore: this.planStore,
+      text: l3Text,
+      errorText: l3ErrorText,
+      resolveInputPath: l3ResolveInputPath,
+      withMutationLock: (operation) => this.runExclusive(operation),
+      afterMutation: (mutation) => this.afterL3Mutation(mutation),
+    };
+  }
+
+  /** Serializes fs mutations with the TUI session through a shared lock file. */
+  runExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    return withProcessLock(pipelineLockPath(this.config.paths.database), operation, {
+      owner: `pifv-server:${process.pid}`,
+    });
+  }
+
+  /**
+   * Returns the primary runtime for its configured mode, and lazily creates an
+   * isolated runtime for an explicit plan_batch router override.
+   */
+  runtimeFor(mode: RouterMode): Promise<PipelineRuntime> {
+    if (this.runtime.router.id === mode) return Promise.resolve(this.runtime);
+    const existing = this.secondaryRuntimes.get(mode);
+    if (existing) return existing;
+    const created = createRuntime(this.config, {
+      routerMode: mode,
+      onReload: (event) => this.publishReload(event),
+    }).catch((error) => {
+      if (this.secondaryRuntimes.get(mode) === pending) this.secondaryRuntimes.delete(mode);
+      throw error;
+    });
+    const pending = created;
+    this.secondaryRuntimes.set(mode, pending);
+    return pending;
+  }
+
+  private publishReload(event: {
+    rulesChanged: boolean;
+    taxonomyChanged: boolean;
+    sourcesChanged?: boolean;
+    agentChanged?: boolean;
+    error?: string;
+  }): void {
+    this.events.publish({
+      type: "config.reloaded",
+      payload: {
+        rulesChanged: event.rulesChanged,
+        taxonomyChanged: event.taxonomyChanged,
+        ...(event.sourcesChanged ? { sourcesChanged: true } : {}),
+        ...(event.agentChanged ? { agentChanged: true } : {}),
+        ...(event.error ? { error: event.error } : {}),
+      },
+    });
+  }
+
+  private async afterL3Mutation(mutation: L3Mutation): Promise<void> {
+    if (mutation.kind === "rules-promoted" || mutation.kind === "rules-updated") {
+      await this.reload({ rules: true });
+      return;
+    }
+    if (mutation.kind === "source-promoted") {
+      await this.reload({ sources: true });
+      return;
+    }
+    if (mutation.kind === "skill-scaffolded" || mutation.kind === "skill-updated") {
+      await this.copilot.reloadSkills().catch(() => undefined);
+    }
+  }
+
+  private async applyDaemonReload(reasons: readonly DaemonReloadReason[], _origin: string): Promise<void> {
+    const wantsSkills = reasons.includes("skills");
+    const reason = {
+      ...(reasons.includes("rules") ? { rules: true } : {}),
+      ...(reasons.includes("taxonomy") ? { taxonomy: true } : {}),
+      ...(reasons.includes("sources") ? { sources: true } : {}),
+      ...(reasons.includes("agent") ? { agent: true } : {}),
+    };
+    if (Object.keys(reason).length > 0) await this.reload(reason);
+    if (wantsSkills) await this.copilot.reloadSkills().catch(() => undefined);
+  }
+
+  /** Record this server's loopback endpoint so TUI sessions can POST reloads. */
+  async attachDaemon(endpoint: { hostname: string; port: number }): Promise<void> {
+    const urlHost = endpoint.hostname.includes(":") ? `[${endpoint.hostname}]` : endpoint.hostname;
+    const url = `http://${urlHost}:${endpoint.port}`;
+    const now = Date.now();
+    await writeDaemonState(this.config.paths.database, {
+      pid: process.pid,
+      url,
+      hostname: endpoint.hostname,
+      port: endpoint.port,
+      token: this.auth.token,
+      startedAt: now,
+      updatedAt: now,
     });
   }
 
@@ -114,7 +255,9 @@ export class ServerHost {
         });
       },
     });
-    return new ServerHost(options, runtime, events, auth);
+    const host = new ServerHost(options, runtime, events, auth);
+    await host.daemonSync.start();
+    return host;
   }
 
   /**
@@ -133,6 +276,24 @@ export class ServerHost {
     const needsRuntime =
       reason.sources === true || reason.agent === true || reason.rules === true || reason.taxonomy === true;
     if (!needsRuntime) return;
+
+    if (reason.sources && !reason.agent) {
+      const next = await this.reloadConfig();
+      this.config = next;
+      this.runtime.pipeline.updateSourcePolicies(next.sources);
+      for (const pending of this.secondaryRuntimes.values()) {
+        const secondary = await pending.catch(() => undefined);
+        secondary?.pipeline.updateSourcePolicies(next.sources);
+      }
+      if (reason.rules || reason.taxonomy) await this.runtime.pipeline.reloadConfig(true);
+      await this.watcher.updateSources();
+      this.publishReload({
+        sourcesChanged: true,
+        rulesChanged: reason.rules === true,
+        taxonomyChanged: reason.taxonomy === true,
+      });
+      return;
+    }
 
     if (reason.sources !== true && reason.agent !== true) {
       await this.runtime.pipeline.reloadConfig(true);
@@ -153,25 +314,19 @@ export class ServerHost {
 
     const nextRuntime = await createRuntime(nextConfig, {
       routerMode: this.routerMode,
-      onReload: (event) => {
-        this.events.publish({
-          type: "config.reloaded",
-          payload: {
-            rulesChanged: event.rulesChanged,
-            taxonomyChanged: event.taxonomyChanged,
-            ...(event.sourcesChanged ? { sourcesChanged: true } : {}),
-            ...(event.agentChanged ? { agentChanged: true } : {}),
-            ...(event.error ? { error: event.error } : {}),
-          },
-        });
-      },
+      onReload: (event) => this.publishReload(event),
     });
 
     const previous = this.runtime;
+    const previousSecondaries = [...this.secondaryRuntimes.values()];
+    this.secondaryRuntimes.clear();
     this.config = nextConfig;
     this.runtime = nextRuntime;
     this.planStore.configurePersistence(path.join(path.dirname(nextConfig.paths.database), "plans.json"));
     await previous.close().catch(() => undefined);
+    for (const secondary of previousSecondaries) {
+      await (await secondary.catch(() => undefined))?.close().catch(() => undefined);
+    }
 
     if (wasRunning) {
       await this.watcher.start({ dryRun });
@@ -190,10 +345,16 @@ export class ServerHost {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.daemonSync.stop();
+    await clearDaemonState(this.config.paths.database, process.pid).catch(() => undefined);
     await this.reloadChain.catch(() => undefined);
     await this.watcher.stop().catch(() => undefined);
     await this.copilot.close().catch(() => undefined);
     await this.runtime.close().catch(() => undefined);
+    for (const secondary of this.secondaryRuntimes.values()) {
+      await (await secondary.catch(() => undefined))?.close().catch(() => undefined);
+    }
+    this.secondaryRuntimes.clear();
   }
 }
 

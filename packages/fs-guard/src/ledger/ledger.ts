@@ -25,9 +25,22 @@ import {
 } from "@pifv/shared";
 
 import { FsGuardError } from "../errors.js";
+import { WORKFLOW_STORAGE } from "../workflow-store.js";
 import { openDatabase, type OpenedDatabase, type SqlValue, type SqliteDriverName } from "./driver.js";
+import {
+  aggregateFiles,
+  buildFileSearchWhere,
+  buildFtsQuery,
+  escapeSqlLike,
+  type FileAggregate,
+  type FileGroup,
+  type FileSearchOptions,
+  type PagedFileSearchOptions,
+} from "./file-search.js";
+export type { FileAggregate, FileGroup, FileSearchOptions, PagedFileSearchOptions } from "./file-search.js";
 import { BASE_SCHEMA } from "./schema.js";
 import { migrateFileUniqueness } from "./migrate-files.js";
+import { captureVaultIndex, restoreVaultIndex, type VaultIndexChange } from "./vault-index.js";
 import {
   getSourceFingerprint,
   listCachePatrol,
@@ -204,6 +217,7 @@ interface DecisionRow {
   file_ext: string | null;
   file_size: number | null;
   text_preview: string | null;
+  source_context: string | null;
   input_tokens: number | null;
   output_tokens: number | null;
   cache_read_tokens: number | null;
@@ -226,6 +240,7 @@ export interface DecisionSample {
   router?: TransactionRecord["router"];
   ruleId?: string;
   textPreview?: string;
+  sourceContext?: SourceContext;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
@@ -270,26 +285,9 @@ export interface ObservabilityStats {
   }>;
 }
 
-export interface FileSearchOptions {
-  query?: string;
-  extension?: string;
-  category?: string;
-  /** Filter indexed paths matching a folder prefix (absolute or relative). */
-  dirPrefix?: string;
-  /** Restrict results to files last handled by one of these source ids. */
-  sourceIds?: string[];
-  /** Convenience filter for a single source id (case-sensitive). */
-  sourceId?: string;
-  limit?: number;
-}
-
 export interface PagedResult<T> {
   items: T[];
   total: number;
-}
-
-export interface PagedFileSearchOptions extends FileSearchOptions {
-  offset?: number;
 }
 
 export interface PagedTransactionListOptions {
@@ -419,21 +417,6 @@ export interface FeedbackInput {
 
 export type LedgerDriverOption = "auto" | "better-sqlite3" | "node-sqlite";
 
-function escapeSqlLike(value: string): string {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
-}
-
-function buildFtsQuery(raw: string): string | undefined {
-  const tokens = raw
-    .trim()
-    .split(/[^\p{L}\p{N}_-]+/u)
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0)
-    .slice(0, 10);
-  if (tokens.length === 0) return undefined;
-  return tokens.map((token) => `"${token.replace(/"/g, '""')}"*`).join(" AND ");
-}
-
 export class Ledger {
   readonly connection: OpenedDatabase["connection"];
   readonly driver: SqliteDriverName;
@@ -463,6 +446,7 @@ export class Ledger {
     this.connection.exec("PRAGMA foreign_keys = ON;");
     this.connection.exec(BASE_SCHEMA);
     this.connection.exec(PROVENANCE_SCHEMA);
+    this.connection.exec(WORKFLOW_STORAGE);
     this.migrateColumns();
     migrateFileUniqueness(this.connection);
     this.createCorrectionsView();
@@ -622,10 +606,10 @@ export class Ledger {
     }
   }
 
-  private transaction<T>(operation: () => T): T {
+  transaction<T>(operation: () => T): T {
     if (this.inTransaction) return operation();
-    this.inTransaction = true;
     this.connection.exec("BEGIN IMMEDIATE");
+    this.inTransaction = true;
     try {
       const result = operation();
       this.connection.exec("COMMIT");
@@ -815,6 +799,30 @@ export class Ledger {
     return row ? mapFileRow(row) : undefined;
   }
 
+  commitVaultBatch(record: TransactionRecord, changes: VaultIndexChange[]): void {
+    this.transaction(() => {
+      captureVaultIndex(this.connection, this, record.txId, changes);
+      for (const operation of record.operations)
+        this.updateOperation(record.txId, operation.seq, { status: "done" });
+      this.setTransactionStatus(record.txId, "applied");
+    });
+  }
+
+  commitVaultUndo(
+    record: TransactionRecord,
+    undo: { restored: string[]; trashed: string[]; reason?: string },
+  ): void {
+    this.transaction(() => {
+      restoreVaultIndex(this.connection, this, record.txId, (id) => this.refreshFileFts(id));
+      for (const operation of record.operations)
+        this.updateOperation(record.txId, operation.seq, { status: "undone" });
+      this.setTransactionStatus(record.txId, "undone", {
+        undoneAt: Date.now(),
+        notes: `${record.notes ?? ""}\nUndo: ${JSON.stringify(undo)}`,
+      });
+    });
+  }
+
   /** Drops a stale dedupe row whose path no longer exists on disk. */
   removeFileById(id: number): void {
     this.transaction(() => {
@@ -865,89 +873,9 @@ export class Ledger {
     });
   }
 
-  private buildFileSearchWhere(options: FileSearchOptions): { where: string; params: SqlValue[] } {
-    const clauses: string[] = [];
-    const params: SqlValue[] = [];
-    if (options.extension) {
-      const extension = options.extension.startsWith(".") ? options.extension : `.${options.extension}`;
-      clauses.push("f.ext = ?");
-      params.push(extension.toLowerCase());
-    }
-    if (options.category) {
-      clauses.push("lower(COALESCE(f.category, '')) LIKE ? ESCAPE '\\'");
-      params.push(`%${escapeSqlLike(options.category.trim().toLowerCase())}%`);
-    }
-    if (options.dirPrefix?.trim()) {
-      const normalized = options.dirPrefix.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-      if (normalized) {
-        const lowerNormalized = normalized.toLowerCase();
-        const isAbsolutePrefix = /^[a-z]:\//i.test(normalized) || normalized.startsWith("/");
-        if (isAbsolutePrefix) {
-          const escaped = escapeSqlLike(lowerNormalized);
-          clauses.push(
-            "(lower(replace(f.path, '\\', '/')) = ? OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\')",
-          );
-          params.push(lowerNormalized, `${escaped}/%`);
-        } else {
-          const relative = lowerNormalized.replace(/^\.\//, "").replace(/^\/+/, "");
-          if (relative) {
-            const escaped = escapeSqlLike(relative);
-            clauses.push(
-              `(lower(replace(f.path, '\\', '/')) = ?
-                OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\'
-                OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\'
-                OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\')`,
-            );
-            params.push(relative, `${escaped}/%`, `%/${escaped}`, `%/${escaped}/%`);
-          }
-        }
-      }
-    }
-    const sourceIds = [
-      ...new Set([...(options.sourceIds ?? []), ...(options.sourceId ? [options.sourceId] : [])]),
-    ];
-    if (sourceIds.length > 0) {
-      clauses.push(`COALESCE(f.source_id, t.source_id) IN (${sourceIds.map(() => "?").join(", ")})`);
-      params.push(...sourceIds);
-    }
-    if (options.query) {
-      const trimmed = options.query.trim();
-      const likePattern = `%${escapeSqlLike(trimmed)}%`;
-      const ftsQuery = this.fts5Enabled ? buildFtsQuery(trimmed) : undefined;
-      const likeClauses = [
-        "f.path LIKE ? ESCAPE '\\'",
-        "f.sha256 LIKE ?",
-        "COALESCE(f.category, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.tags, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.summary, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.display_title, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.project, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.original_name, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.source_context, '') LIKE ? ESCAPE '\\'",
-        "COALESCE(f.source_path, '') LIKE ? ESCAPE '\\'",
-      ];
-      if (ftsQuery) {
-        clauses.push(`(
-          f.id IN (SELECT file_id FROM files_fts WHERE files_fts MATCH ?)
-          OR ${likeClauses.join("\n          OR ")}
-        )`);
-        params.push(ftsQuery, ...likeClauses.map(() => likePattern));
-      } else {
-        clauses.push(`(
-          ${likeClauses.join("\n          OR ")}
-        )`);
-        params.push(...likeClauses.map(() => likePattern));
-      }
-    }
-    return {
-      where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "",
-      params,
-    };
-  }
-
   searchFiles(options: FileSearchOptions = {}): FileIndexRow[] {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
-    const { where, params } = this.buildFileSearchWhere(options);
+    const { where, params } = buildFileSearchWhere(options, this.fts5Enabled);
     const rows = this.connection
       .prepare(
         `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
@@ -967,7 +895,15 @@ export class Ledger {
   searchFilesPaged(options: PagedFileSearchOptions = {}): PagedResult<FileIndexRow> {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const { where, params } = this.buildFileSearchWhere(options);
+    const { where, params } = buildFileSearchWhere(options, this.fts5Enabled);
+    const orders = {
+      recent: "f.last_seen_at DESC, f.id DESC",
+      oldest: "f.last_seen_at ASC, f.id ASC",
+      size: "f.size DESC, f.id DESC",
+      path: "f.path COLLATE NOCASE ASC, f.id ASC",
+    };
+    const order =
+      options.sortBy && Object.hasOwn(orders, options.sortBy) ? orders[options.sortBy] : orders.recent;
     const countRow = this.connection
       .prepare(
         `SELECT COUNT(*) AS count
@@ -986,13 +922,17 @@ export class Ledger {
            FROM files f
            LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
            ${where}
-          ORDER BY f.last_seen_at DESC, f.id DESC LIMIT ? OFFSET ?`,
+          ORDER BY ${order} LIMIT ? OFFSET ?`,
       )
       .all(...params, limit, offset) as FileRow[];
     return {
       items: rows.map(mapFileRow),
       total: countRow?.count ?? 0,
     };
+  }
+
+  aggregateFiles(options: PagedFileSearchOptions, group: FileGroup, repeatedOnly = false): FileAggregate[] {
+    return aggregateFiles(this.connection, this.fts5Enabled, options, group, repeatedOnly);
   }
 
   /** Counts the index by source, used by the cross-source L3 query tool. */
@@ -2078,7 +2018,7 @@ export class Ledger {
       .prepare(
         `SELECT t.tx_id, t.created_at, t.original_name AS file_name, t.mime,
                 t.source_id, t.target_dir, t.category, t.router, t.rule_id,
-                t.text_preview, t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                t.text_preview, t.source_context, t.input_tokens, t.output_tokens, t.cache_read_tokens,
                 t.cost_usd, t.tool_calls, t.latency_ms,
                 f.ext AS file_ext, f.size AS file_size
            FROM transactions t
@@ -2098,6 +2038,7 @@ export class Ledger {
 
     return rows.map((row) => {
       const fileExt = (row.file_ext ?? path.extname(row.file_name)).toLowerCase();
+      const sourceContext = parseSourceContext(row.source_context);
       return {
         txId: row.tx_id,
         createdAt: row.created_at,
@@ -2111,6 +2052,7 @@ export class Ledger {
         ...(row.router ? { router: row.router } : {}),
         ...(row.rule_id ? { ruleId: row.rule_id } : {}),
         ...(row.text_preview ? { textPreview: row.text_preview } : {}),
+        ...(sourceContext ? { sourceContext } : {}),
         ...(row.input_tokens !== null ? { inputTokens: row.input_tokens } : {}),
         ...(row.output_tokens !== null ? { outputTokens: row.output_tokens } : {}),
         ...(row.cache_read_tokens !== null ? { cacheReadTokens: row.cache_read_tokens } : {}),

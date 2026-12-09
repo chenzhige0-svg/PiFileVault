@@ -14,6 +14,7 @@ import { FilePipeline, type ConfigReloadEvent } from "./pipeline.js";
 import { RuleEvolutionService } from "./evolution.js";
 import { VaultReconciler } from "./reconcile.js";
 import { ReviewService } from "./review.js";
+import { WorkflowRunner } from "./workflow-runner.js";
 
 export interface PipelineRuntime {
   config: LoadedConfig;
@@ -31,6 +32,7 @@ export interface PipelineRuntime {
   cachePatrol: CachePatrolService;
   lifecycleSweep: LifecycleSweepService;
   pipeline: FilePipeline;
+  workflows: WorkflowRunner;
   close: () => Promise<void>;
 }
 
@@ -74,6 +76,12 @@ export async function createRuntime(
     allowedSourceRoots: uniquePaths([...config.agent.sandbox.allowedRoots, ...sourceRoots]),
     sandboxRoot: config.agent.sandbox.root,
     trashDirName: config.agent.sandbox.trashDir,
+    workspaceDir: config.agent.sandbox.workspaceDir,
+    vaultProtectedRoots: [
+      config.configDir,
+      config.paths.database,
+      path.join(config.agent.sandbox.root, config.agent.sandbox.reviewDir),
+    ],
   });
 
   const poolConcurrency = config.agent.extraction.concurrency ?? config.agent.router.pi.concurrency ?? 2;
@@ -130,6 +138,7 @@ export async function createRuntime(
     cachePatrol,
     lifecycleSweep,
     pipeline,
+    workflows: new WorkflowRunner(config, ledger, extractor),
     close: async () => {
       await router.close?.();
       await extractor.close();

@@ -11,6 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { VaultBatchPlan } from "@pifv/fs-guard";
 
 import {
   categoryFromTargetDir,
@@ -56,6 +57,7 @@ export interface StoredPlan {
   files: PlannedFile[];
   skipped: SkippedFile[];
   applied: boolean;
+  vaultBatch?: VaultBatchPlan;
 }
 
 export interface PlanStoreOptions {
@@ -101,7 +103,7 @@ export class PlanStore {
     };
     this.plans.set(plan.id, plan);
     this.trimToCapacity();
-    this.save();
+    if (!plan.vaultBatch) this.save();
     return plan;
   }
 
@@ -121,7 +123,7 @@ export class PlanStore {
     const plan = this.plans.get(id);
     if (plan) {
       plan.applied = true;
-      this.save();
+      if (!plan.vaultBatch) this.save();
     }
   }
 
@@ -138,7 +140,7 @@ export class PlanStore {
     if (!this.persistPath) return;
     try {
       this.prune();
-      const payload = JSON.stringify({ plans: [...this.plans.values()] });
+      const payload = JSON.stringify({ plans: [...this.plans.values()].filter((plan) => !plan.vaultBatch) });
       writeFileAtomicSync(this.persistPath, payload);
     } catch (persistError) {
       // Persistence is best-effort so staging still functions in restricted test envs.
@@ -163,7 +165,8 @@ export class PlanStore {
       if (!Array.isArray(parsed.plans)) return;
       const cutoff = this.now() - this.ttlMs;
       for (const entry of parsed.plans) {
-        if (!entry || typeof entry.id !== "string" || typeof entry.createdAt !== "number") continue;
+        if (!entry || entry.vaultBatch || typeof entry.id !== "string" || typeof entry.createdAt !== "number")
+          continue;
         if (entry.createdAt < cutoff) continue;
         if (!this.plans.has(entry.id)) {
           this.plans.set(entry.id, entry);

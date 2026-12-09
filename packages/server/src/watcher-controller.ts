@@ -1,7 +1,7 @@
 import type { FileEvent } from "@pifv/shared";
 import { DEFAULT_CACHE_PATROL, DEFAULT_LIFECYCLE_SWEEP } from "@pifv/shared";
 import type { PipelineRuntime } from "@pifv/pipeline";
-import { startSandboxMonitor, type SandboxMonitorHandle } from "@pifv/pipeline";
+import { startSandboxMonitor, startWorkflowWorker, type SandboxMonitorHandle } from "@pifv/pipeline";
 import { createAdapter, startWatcher, type WatcherHandle, type WatcherSource } from "@pifv/watcher";
 import type { WatcherStatus } from "@pifv/api-contract";
 
@@ -12,6 +12,8 @@ export interface WatcherControllerOptions {
   getRuntime: () => PipelineRuntime;
   events: EventBus;
   retryIntervalMs?: number;
+  /** Shared cross-process lease with the TUI L3 session. */
+  withMutationLock?: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
 function watchedSources(runtime: PipelineRuntime): WatcherSource[] {
@@ -30,9 +32,11 @@ export class WatcherController {
   private readonly getRuntime: () => PipelineRuntime;
   private readonly events: EventBus;
   private readonly retryIntervalMs: number;
+  private readonly withMutationLock?: <T>(operation: () => Promise<T>) => Promise<T>;
   private watcher?: WatcherHandle;
   private monitor?: SandboxMonitorHandle;
   private retryTimer?: NodeJS.Timeout;
+  private stopWorkflows?: () => Promise<void>;
   private lifecycleTimer?: NodeJS.Timeout;
   private cachePatrolTimer?: NodeJS.Timeout;
   private lifecycleRunning = false;
@@ -49,6 +53,7 @@ export class WatcherController {
     this.getRuntime = options.getRuntime;
     this.events = options.events;
     this.retryIntervalMs = Math.max(1_000, options.retryIntervalMs ?? 5_000);
+    this.withMutationLock = options.withMutationLock;
   }
 
   get running(): boolean {
@@ -120,6 +125,11 @@ export class WatcherController {
       void this.drainRetries();
     }, this.retryIntervalMs);
     this.retryTimer.unref();
+    if (!dryRun) {
+      this.stopWorkflows = startWorkflowWorker(runtime.workflows, (message) => {
+        if (!message.includes(" completed: ")) this.reportError(new Error(message), "workflow-worker");
+      });
+    }
 
     const sweepConfig = runtime.config.agent.watcher.lifecycleSweep ?? DEFAULT_LIFECYCLE_SWEEP;
     if (sweepConfig.enabled && runtime.lifecycleSweep.lifecycleSources().length > 0) {
@@ -151,6 +161,8 @@ export class WatcherController {
 
   async stop(): Promise<WatcherStatus> {
     const wasRunning = this.running;
+    const stopWorkflows = this.stopWorkflows;
+    this.stopWorkflows = undefined;
     if (this.retryTimer) {
       clearInterval(this.retryTimer);
       this.retryTimer = undefined;
@@ -167,6 +179,7 @@ export class WatcherController {
     const monitor = this.monitor;
     this.watcher = undefined;
     this.monitor = undefined;
+    await stopWorkflows?.();
     await watcher?.close().catch(() => undefined);
     await monitor?.close().catch(() => undefined);
     this.startedAt = undefined;
@@ -190,13 +203,15 @@ export class WatcherController {
     const runtime = this.getRuntime();
     this.lastEventAt = Date.now();
     try {
-      const result = await runtime.pipeline.process(event.path, {
-        sourceId: event.sourceId,
-        adapterId: event.adapterId,
-        entryType: event.entryType,
-        ...(event.sourceContext ? { sourceContext: event.sourceContext } : {}),
-        dryRun,
-      });
+      const processFile = () =>
+        runtime.pipeline.process(event.path, {
+          sourceId: event.sourceId,
+          adapterId: event.adapterId,
+          entryType: event.entryType,
+          ...(event.sourceContext ? { sourceContext: event.sourceContext } : {}),
+          dryRun,
+        });
+      const result = this.withMutationLock ? await this.withMutationLock(processFile) : await processFile();
       this.processedCount += 1;
 
       if (result.status === "skipped") {
@@ -257,7 +272,8 @@ export class WatcherController {
     this.draining = true;
     try {
       const runtime = this.getRuntime();
-      const outcomes = await runtime.pipeline.retryDueTasks({ dryRun: this.dryRun });
+      const retry = () => runtime.pipeline.retryDueTasks({ dryRun: this.dryRun });
+      const outcomes = this.withMutationLock ? await this.withMutationLock(retry) : await retry();
       for (const outcome of outcomes) {
         this.events.publish({
           type: "retry.completed",
@@ -284,10 +300,12 @@ export class WatcherController {
     this.lifecycleRunning = true;
     try {
       const runtime = this.getRuntime();
-      const report = await runtime.lifecycleSweep.sweep({
-        dryRun: this.dryRun,
-        maxFiles,
-      });
+      const sweep = () =>
+        runtime.lifecycleSweep.sweep({
+          dryRun: this.dryRun,
+          maxFiles,
+        });
+      const report = this.withMutationLock ? await this.withMutationLock(sweep) : await sweep();
       if (report.archived > 0 || report.observed > 0 || report.failed > 0 || report.truncated) {
         this.events.publish({
           type: "lifecycle.swept",
@@ -317,7 +335,8 @@ export class WatcherController {
     this.cachePatrolRunning = true;
     try {
       const runtime = this.getRuntime();
-      const report = await runtime.cachePatrol.patrol({ warnDays });
+      const patrol = () => runtime.cachePatrol.patrol({ warnDays });
+      const report = this.withMutationLock ? await this.withMutationLock(patrol) : await patrol();
       if (report.alerts.length === 0) return;
       this.events.publish({
         type: "cache.alert",

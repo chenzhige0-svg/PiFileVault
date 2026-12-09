@@ -279,7 +279,7 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
               stable: true,
               sourceContext,
             });
-            await options.onEvent(event);
+            if (!closing && !sourceClosed) await options.onEvent(event);
           } catch (error) {
             options.onError?.(asError(error), `${source.id}:${resolved}`);
           } finally {
@@ -397,7 +397,7 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
               stable: true,
               sourceContext,
             });
-            await options.onEvent(event);
+            if (!closing && !sourceClosed) await options.onEvent(event);
           } catch (error) {
             options.onError?.(asError(error), `${source.id}:${resolved}`);
           } finally {

@@ -6,7 +6,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { ZodError, z } from "zod";
 
 import { adapterPreset } from "./adapter-presets.js";
-import { writeFileAtomic, writeTextFile } from "./atomic-write.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import { withAgentCacheDefaults } from "./cache-policy.js";
 export { writeFileAtomic };
 import {
@@ -567,6 +567,8 @@ export interface ProposedRuleInput {
   excludeNamePatterns?: string[];
   /** Source ids the rule is scoped to (L2 cache, download site, etc.). */
   sourceIds?: string[];
+  sourceSoftware?: string[];
+  sourceProjects?: string[];
   /** Tier-1.5 archive entry patterns (e.g. `package.json`, `pyproject.toml`). */
   archiveEntries?: string[];
   /** Tier-1.5 content regex matched against extracted preview text. */
@@ -582,156 +584,60 @@ export interface ProposedRuleInput {
   confidence?: number;
 }
 
-function validateProposedSize(field: string, value: number | undefined): void {
-  if (value === undefined) return;
-  if (!Number.isInteger(value) || value < 0) {
-    throw new ConfigError(`Proposed rule ${field} must be a non-negative integer`);
-  }
-}
-
-/**
- * Writes a *proposal* to `rules.proposed.yaml`. It never edits the active
- * rules.yaml, so an L3 agent cannot silently change routing policy.
- *
- * Proposals may combine extensions, namePattern, excludeNamePatterns,
- * mimePrefixes, min/max size and sourceIds; at least one matcher is required.
- */
 export async function appendProposedRule(
   configDir: string,
   input: ProposedRuleInput,
 ): Promise<{ file: string; rule: RuleConfig }> {
-  if (!isSafeRelativePath(input.targetDir) || !isWorkspaceTargetDir(input.targetDir)) {
-    throw new ConfigError(`Proposed rule targetDir must live under Workspace/: ${input.targetDir}`);
-  }
-  const normalizedExtensions = (input.extensions ?? [])
-    .map((extension) => extension.trim().toLowerCase())
-    .filter(Boolean)
-    .map((extension) => (extension.startsWith(".") ? extension : `.${extension}`));
-  const normalizedMimePrefixes = (input.mimePrefixes ?? [])
-    .map((prefix) => prefix.trim().toLowerCase())
-    .filter(Boolean);
-  const normalizedSourceIds = (input.sourceIds ?? []).map((sourceId) => sourceId.trim()).filter(Boolean);
-  const normalizedArchiveEntries = (input.archiveEntries ?? []).map((entry) => entry.trim()).filter(Boolean);
-  const namePattern = input.namePattern?.trim();
-  if (namePattern) {
-    try {
-      new RegExp(namePattern, "i");
-    } catch (cause) {
-      throw new ConfigError(`Proposed rule namePattern is not a valid regex: ${namePattern}`, undefined, {
-        cause,
-      });
-    }
-  }
-  const contentPattern = input.contentPattern?.trim();
-  if (contentPattern) {
-    try {
-      new RegExp(contentPattern, "i");
-    } catch (cause) {
-      throw new ConfigError(
-        `Proposed rule contentPattern is not a valid regex: ${contentPattern}`,
-        undefined,
-        {
-          cause,
-        },
-      );
-    }
-  }
-  validateProposedSize("minSizeBytes", input.minSizeBytes);
-  validateProposedSize("maxSizeBytes", input.maxSizeBytes);
-  if (
-    input.minSizeBytes !== undefined &&
-    input.maxSizeBytes !== undefined &&
-    input.minSizeBytes > input.maxSizeBytes
-  ) {
-    throw new ConfigError("Proposed rule minSizeBytes is greater than maxSizeBytes");
-  }
-  if (
-    normalizedExtensions.length === 0 &&
-    !namePattern &&
-    normalizedMimePrefixes.length === 0 &&
-    normalizedSourceIds.length === 0 &&
-    normalizedArchiveEntries.length === 0 &&
-    !contentPattern &&
-    input.minSizeBytes === undefined &&
-    input.maxSizeBytes === undefined
-  ) {
-    throw new ConfigError(
-      "A proposed rule needs at least one matcher: extensions, namePattern, mimePrefixes, sourceIds, archiveEntries, contentPattern or a size range",
-    );
-  }
-  const excludeNamePatterns = (input.excludeNamePatterns ?? [])
-    .map((pattern) => pattern.trim())
-    .filter(Boolean);
-  for (const pattern of excludeNamePatterns) {
-    try {
-      new RegExp(pattern, "i");
-    } catch (cause) {
-      throw new ConfigError(`Proposed rule excludeNamePatterns is not a valid regex: ${pattern}`, undefined, {
-        cause,
-      });
-    }
-  }
-  const excludeContentPatterns = (input.excludeContentPatterns ?? [])
-    .map((pattern) => pattern.trim())
-    .filter(Boolean);
-  for (const pattern of excludeContentPatterns) {
-    try {
-      new RegExp(pattern, "i");
-    } catch (cause) {
-      throw new ConfigError(
-        `Proposed rule excludeContentPatterns is not a valid regex: ${pattern}`,
-        undefined,
-        {
-          cause,
-        },
-      );
-    }
-  }
+  const clean = (entries: string[] | undefined) => [
+    ...new Set((entries ?? []).map((entry) => entry.trim()).filter(Boolean)),
+  ];
+  const extensions = clean(input.extensions).map((extension) =>
+    (extension.startsWith(".") ? extension : `.${extension}`).toLowerCase(),
+  );
+  const match = {
+    extensions,
+    mimePrefixes: clean(input.mimePrefixes).map((prefix) => prefix.toLowerCase()),
+    sourceIds: clean(input.sourceIds),
+    sourceSoftware: clean(input.sourceSoftware),
+    sourceProjects: clean(input.sourceProjects),
+    archiveEntries: clean(input.archiveEntries),
+    excludeNamePatterns: clean(input.excludeNamePatterns),
+    excludeContentPatterns: clean(input.excludeContentPatterns),
+    namePattern: input.namePattern?.trim() || undefined,
+    contentPattern: input.contentPattern?.trim() || undefined,
+    minSizeBytes: input.minSizeBytes,
+    maxSizeBytes: input.maxSizeBytes,
+  };
   const renameTemplate = input.renameTemplate?.trim();
-  if (renameTemplate) {
-    const issues = renameTemplateIssues(renameTemplate);
-    if (issues.length > 0) {
-      throw new ConfigError(`Proposed rule renameTemplate is invalid: ${issues.join("; ")}`);
+  let rule: RuleConfig;
+  try {
+    rule = RuleConfigSchema.parse({
+      id: input.id,
+      description: input.description,
+      enabled: true,
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      match: Object.fromEntries(
+        Object.entries(match).filter(([, value]) =>
+          Array.isArray(value) ? value.length > 0 : value !== undefined,
+        ),
+      ),
+      action: {
+        category: input.category,
+        targetDir: input.targetDir,
+        ...(input.strategy ? { strategy: input.strategy } : {}),
+        ...(renameTemplate ? { renameTemplate } : {}),
+        confidence: input.confidence ?? 0.8,
+      },
+    });
+  } catch (error) {
+    if (error instanceof ZodError) {
+      throw new ConfigError(`Invalid rule proposal: ${formatZodError(error)}`, undefined, {
+        cause: error,
+        code: "INVALID_CONFIG",
+      });
     }
+    throw error;
   }
-
-  const match: {
-    extensions?: string[];
-    mimePrefixes?: string[];
-    namePattern?: string;
-    excludeNamePatterns?: string[];
-    sourceIds?: string[];
-    archiveEntries?: string[];
-    contentPattern?: string;
-    excludeContentPatterns?: string[];
-    minSizeBytes?: number;
-    maxSizeBytes?: number;
-  } = {};
-  if (normalizedExtensions.length > 0) match.extensions = normalizedExtensions;
-  if (normalizedMimePrefixes.length > 0) match.mimePrefixes = normalizedMimePrefixes;
-  if (namePattern) match.namePattern = namePattern;
-  if (excludeNamePatterns.length > 0) match.excludeNamePatterns = excludeNamePatterns;
-  if (normalizedSourceIds.length > 0) match.sourceIds = [...new Set(normalizedSourceIds)];
-  if (normalizedArchiveEntries.length > 0) match.archiveEntries = [...new Set(normalizedArchiveEntries)];
-  if (contentPattern) match.contentPattern = contentPattern;
-  if (excludeContentPatterns.length > 0) match.excludeContentPatterns = excludeContentPatterns;
-  if (input.minSizeBytes !== undefined) match.minSizeBytes = input.minSizeBytes;
-  if (input.maxSizeBytes !== undefined) match.maxSizeBytes = input.maxSizeBytes;
-
-  const rule = RuleConfigSchema.parse({
-    id: input.id,
-    description: input.description,
-    enabled: true,
-    ...(input.priority !== undefined ? { priority: input.priority } : {}),
-    match,
-    action: {
-      category: input.category,
-      targetDir: input.targetDir,
-      ...(input.strategy ? { strategy: input.strategy } : {}),
-      ...(renameTemplate ? { renameTemplate } : {}),
-      confidence: input.confidence ?? 0.8,
-    },
-  });
 
   const file = path.join(configDir, "rules.proposed.yaml");
   let existing: RulesFile = { rules: [] };
@@ -751,7 +657,8 @@ export async function appendProposedRule(
   }
 
   const next: RulesFile = { rules: [...existing.rules, rule] };
-  await writeTextFile(
+  validateRules(next, readRuleValidationContext(configDir));
+  await writeFileAtomic(
     file,
     `# Proposed by the L3 agent. Test with \`pifv rules test\`, then merge with \`pifv rules promote\`.\n${stringifyYaml(next)}`,
   );
@@ -950,6 +857,8 @@ function mergePartialRecord(
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(patch)) {
+    if (["__proto__", "constructor", "prototype"].includes(key))
+      throw new ConfigError(`Unsupported config key: ${key}`);
     if (value === undefined) continue;
     if (value === null) {
       delete next[key];
@@ -1325,9 +1234,9 @@ export async function updateActiveRule(
   configDir: string,
   ruleId: string,
   patch: unknown,
-  options: LoadRulesOptions = {},
+  options: LoadRulesOptions & { proposed?: boolean } = {},
 ): Promise<{ file: string; rule: RuleConfig; rules: RuleConfig[] }> {
-  const file = path.join(configDir, "rules.yaml");
+  const file = path.join(configDir, options.proposed ? "rules.proposed.yaml" : "rules.yaml");
   if (!existsSync(file)) {
     throw new ConfigError("rules.yaml does not exist", file, { code: "NOT_FOUND" });
   }
@@ -1405,11 +1314,11 @@ export async function updateActiveRule(
 export async function deleteProposedRule(
   configDir: string,
   ruleId: string,
-  options: LoadRulesOptions = {},
+  options: LoadRulesOptions & { active?: boolean } = {},
 ): Promise<{ file: string; deleted: RuleConfig; remaining: RuleConfig[] }> {
-  const file = path.join(configDir, "rules.proposed.yaml");
+  const file = path.join(configDir, options.active ? "rules.yaml" : "rules.proposed.yaml");
   if (!existsSync(file)) {
-    throw new ConfigError(`Proposed rule not found: ${ruleId}`, file, { code: "NOT_FOUND" });
+    throw new ConfigError(`Rule not found: ${ruleId}`, file, { code: "NOT_FOUND" });
   }
   const contextDefaults = readRuleValidationContext(configDir);
   const validationOptions: ValidateRulesOptions = {
@@ -1421,17 +1330,18 @@ export async function deleteProposedRule(
       : {}),
   };
 
+  const existingText = requireRead(file);
   const existing = loadRulesFile(file, validationOptions);
   const deleted = existing.rules.find((rule) => rule.id === ruleId);
   if (!deleted) {
-    throw new ConfigError(`Proposed rule not found: ${ruleId}`, file, { code: "NOT_FOUND" });
+    throw new ConfigError(`Rule not found: ${ruleId}`, file, { code: "NOT_FOUND" });
   }
 
   const remaining = existing.rules.filter((rule) => rule.id !== ruleId);
   const nextFile: RulesFile = { rules: remaining };
   validateRules(nextFile, validationOptions);
 
-  const yamlText = `# Proposed rules not yet promoted. Run \`pifv rules test\`, then \`pifv rules promote\`.\n${stringifyYaml(nextFile)}`;
+  const yamlText = `${leadingYamlComments(existingText)}${stringifyYaml(nextFile)}`;
   const verify = (text: string): void => {
     const reparsed = parseWithSchema(RulesFileSchema, parseYaml(text), file);
     validateRules(reparsed, validationOptions);

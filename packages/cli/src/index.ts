@@ -48,6 +48,7 @@ import { Command } from "commander";
 
 import { buildCopilotLaunch, runCopilot } from "./copilot.js";
 import { startMaintenanceLoops } from "./maintenance-loop.js";
+import { registerWorkflowCommands } from "./workflow-commands.js";
 
 interface GlobalOptions {
   configDir?: string;
@@ -374,6 +375,8 @@ program
   .option("--router <mode>", "mock or pi (defaults to config router.mode)")
   .option("--json", "machine-readable output", false);
 
+registerWorkflowCommands(program, (command) => loadConfig(asGlobal(command)));
+
 program
   .command("init-sandbox")
   .description("create _Inbox_Test, _Review, _Trash and Workspace inside the sandbox")
@@ -581,7 +584,7 @@ program
       process.once("SIGTERM", shutdown);
     });
 
-    maintenance.close();
+    await maintenance.close();
     await configActivityWatcher.close();
     await vaultActivityWatcher.close();
     await handle.close();

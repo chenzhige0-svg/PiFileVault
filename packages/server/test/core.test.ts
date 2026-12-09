@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
@@ -208,5 +208,35 @@ describe("server core workflow", () => {
     const stopped = await post(fixture, "/api/v1/watcher/stop");
     expect(stopped.status).toBe(200);
     expect((await jsonData(stopped)).running).toBe(false);
+  });
+
+  it("hot-mounts a published custom source without restarting the watcher", async () => {
+    const root = path.join(fixture.tempDir, "reader-export");
+    await mkdir(root);
+    const runtime = fixture.host.runtime;
+    const started = fixture.host.watcher.status();
+    expect(started.running).toBe(false);
+    await fixture.host.watcher.start();
+    const startedAt = fixture.host.watcher.status().startedAt;
+    const response = await post(fixture, "/api/v1/sources", {
+      id: "reader-export",
+      root,
+      kind: "l2",
+      adapter: "user:reader-export",
+      strategy: "index-only",
+      customAdapter: { version: 1, id: "reader-export" },
+    });
+    expect(response.status).toBe(201);
+    expect(fixture.host.runtime).toBe(runtime);
+    expect(fixture.host.watcher.status()).toMatchObject({ running: true, startedAt });
+    expect(fixture.host.watcher.status().watchedRoots).toContain(root);
+    const file = path.join(root, "report.txt");
+    await writeFile(file, "source fixture", "utf8");
+    await expect
+      .poll(() => runtime.ledger.searchFiles({ sourceId: "reader-export" }).length, {
+        timeout: 5000,
+      })
+      .toBe(1);
+    expect(await readFile(file, "utf8")).toBe("source fixture");
   });
 });

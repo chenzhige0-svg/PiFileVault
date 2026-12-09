@@ -215,6 +215,7 @@ def handle_serve_request(payload: dict[str, Any]) -> dict[str, Any]:
             probe_archive(
                 absolute,
                 entry=str(entry) if isinstance(entry, str) and entry else None,
+                entry_offset=max(0, int(payload.get("entryOffset", 0))),
                 max_chars=min(20_000, max(100, int(payload.get("maxChars", 5_000)))),
             )
         )

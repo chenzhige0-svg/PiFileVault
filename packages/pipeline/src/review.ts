@@ -318,6 +318,7 @@ export class ReviewService {
         targetDir: desiredDir,
         suggestedDir: desiredDir,
         review: false,
+        postArchive: true,
         ...(operation?.hashBefore ? { sourceSha256: operation.hashBefore } : {}),
       });
       targetPath = result.targetPath ?? target;

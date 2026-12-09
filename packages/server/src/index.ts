@@ -6,7 +6,9 @@ import { createServerHost, type ServerHost, type ServerHostOptions } from "./hos
 
 export * from "./app.js";
 export * from "./auth.js";
+export * from "./copilot-l3.js";
 export * from "./copilot-manager.js";
+export * from "./daemon-sync.js";
 export * from "./errors.js";
 export * from "./event-bus.js";
 export * from "./host.js";
@@ -71,6 +73,8 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
       reject(error instanceof Error ? error : new Error(String(error)));
     });
   });
+
+  await host.attachDaemon({ hostname, port });
 
   return { host, app, server, hostname, port };
 }

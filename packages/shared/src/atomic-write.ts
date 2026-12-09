@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { ignoreExpectedError } from "./async.js";
@@ -14,17 +14,23 @@ export async function writeFileAtomic(
   file: string,
   content: string,
   verify?: (readBack: string) => void,
+  options: { exclusive?: boolean } = {},
 ): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, content, "utf8");
+    await writeFile(temporary, content, { encoding: "utf8", flag: "wx" });
     const readBack = await readFile(temporary, "utf8");
     if (readBack !== content) {
       throw new Error(`Atomic write verification failed: content mismatch after write (${file})`);
     }
     verify?.(readBack);
-    await rename(temporary, file);
+    if (options.exclusive) {
+      await link(temporary, file);
+      await rm(temporary).catch(ignoreExpectedError);
+    } else {
+      await rename(temporary, file);
+    }
   } catch (error) {
     await rm(temporary, { force: true }).catch(ignoreExpectedError);
     throw error;

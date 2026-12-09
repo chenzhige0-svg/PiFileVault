@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { discoverSkills, scaffoldSkill, validateSkillDirectory } from "@pifv/shared";
+import { discoverSkills, l3SkillRoots, scaffoldSkill, validateSkillDirectory } from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 async function writeSkill(root: string, id: string, body: string): Promise<string> {
@@ -20,6 +20,10 @@ describe("skill validation", () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "pifv-skills-"));
     root = path.join(tempDir, "extensions", "skills");
     await mkdir(root, { recursive: true });
+  });
+
+  it("mounts the in-repo skill root plus explicit extra paths", () => {
+    expect(l3SkillRoots(tempDir, ["/extra/skills"])).toEqual([root, "/extra/skills"]);
   });
 
   afterEach(async () => {

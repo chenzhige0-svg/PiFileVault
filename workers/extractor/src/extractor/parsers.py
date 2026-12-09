@@ -570,7 +570,7 @@ def probe_pdf(
 
     start = max(1, start_page)
     end = min(pages, end_page if end_page is not None else min(pages, start + 4))
-    chunks: list[str] = []
+    chunks: dict[int, str] = {}
     for one_based in range(start, end + 1):
         try:
             text = reader.pages[one_based - 1].extract_text() or ""
@@ -578,22 +578,22 @@ def probe_pdf(
             warnings.append(f"page {one_based} skipped: {exc}")
             continue
         if text.strip():
-            chunks.append(f"--- page {one_based} ---\n{text.strip()}")
+            chunks[one_based] = f"--- page {one_based} ---\n{text.strip()}"
 
     result: dict[str, Any] = {
         "pdfPages": pages,
         "range": [start, end] if pages > 0 and end >= start else [],
-        "text": "\n\n".join(chunks)[:max_chars],
         "warnings": warnings,
     }
     if render_page is not None and 1 <= render_page <= pages:
         rendered_img, preview = _render_pdf_page_image(path, render_page - 1, warnings)
         if preview:
             result["pagePreview"] = preview
-        if rendered_img is not None and not result["text"]:
+        if rendered_img is not None and start <= render_page <= end and render_page not in chunks:
             ocr_text = try_ocr(rendered_img, max_chars, warnings)
             if ocr_text:
-                result["text"] = f"--- page {render_page} (OCR) ---\n{ocr_text}"[:max_chars]
+                chunks[render_page] = f"--- page {render_page} (OCR) ---\n{ocr_text}"
+    result["text"] = "\n\n".join(chunks[index] for index in sorted(chunks))[:max_chars]
     return result
 
 
@@ -683,17 +683,24 @@ def probe_office(
     raise ValueError(f"Unsupported office extension for probe_office: {ext}")
 
 
-def probe_archive(path: str, *, entry: str | None = None, max_chars: int = 5_000) -> dict[str, Any]:
+def probe_archive(
+    path: str, *, entry: str | None = None, entry_offset: int = 0, max_chars: int = 5_000
+) -> dict[str, Any]:
+    def manifest(kind: str, names: list[str]) -> dict[str, Any]:
+        page = _prioritize_archive_names(names, entry_offset + 201)[entry_offset:]
+        return {
+            "archive": kind,
+            "entryCount": len(names),
+            "entries": page[:200],
+            "nextEntryOffset": entry_offset + 200 if len(page) > 200 else None,
+        }
+
     ext = os.path.splitext(path)[1].lower()
     if ext in {".zip", ".epub", ".jar", ".xpi"}:
         with zipfile.ZipFile(path) as archive:
             infos = archive.infolist()
             if not entry:
-                return {
-                    "archive": "zip",
-                    "entryCount": len(infos),
-                    "entries": _prioritize_archive_names([info.filename for info in infos], 200),
-                }
+                return manifest("zip", [info.filename for info in infos])
             matched = next(
                 (i for i in infos if i.filename == entry or i.filename.endswith(f"/{entry}")),
                 None,
@@ -718,11 +725,7 @@ def probe_archive(path: str, *, entry: str | None = None, max_chars: int = 5_000
         with open_seven_zip(path, mode="r") as archive:
             infos = archive.list()
             if not entry:
-                return {
-                    "archive": "7z",
-                    "entryCount": len(infos),
-                    "entries": _prioritize_archive_names([info.filename for info in infos], 200),
-                }
+                return manifest("7z", [info.filename for info in infos])
             matched = next(
                 (i for i in infos if i.filename == entry or i.filename.endswith(f"/{entry}")),
                 None,
@@ -751,11 +754,7 @@ def probe_archive(path: str, *, entry: str | None = None, max_chars: int = 5_000
         with open_rar(path) as archive:
             infos = archive.infolist()
             if not entry:
-                return {
-                    "archive": "rar",
-                    "entryCount": len(infos),
-                    "entries": _prioritize_archive_names([info.filename for info in infos], 200),
-                }
+                return manifest("rar", [info.filename for info in infos])
             matched = next(
                 (i for i in infos if i.filename == entry or i.filename.endswith(f"/{entry}")),
                 None,

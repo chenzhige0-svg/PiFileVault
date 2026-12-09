@@ -34,9 +34,12 @@ pnpm cli undo --last --reason "misclassified"        # 通过 fs-guard 可逆回
 pnpm cli cache audit                                 # 只读 L2 缓存审计
 pnpm cli l2 init-fixtures                            # 在 <sandbox>/_Fixtures 生成零风险演练树
 pnpm cli copilot                                     # 启动受控 L3 pi 交互会话
+pnpm cli workflows list                              # 查看个人领域工作流
 pnpm serve                                           # 启动本地回环 HTTP + SSE API
 pnpm openapi:export                                  # 导出 openapi/openapi.json
 ```
+
+归档触发、结构化抽取、台账和定时报告见 [个人领域工作流](extensions/user-workflows/README.md)。
 
 Python 侧车单独调用与检查：
 
@@ -63,7 +66,7 @@ pnpm exec tsx --tsconfig tsconfig.base.json packages/cli/src/index.ts scan "$env
 
 | 模块                | 真相源路径                               | 职责边界                                                                                    |
 | ------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 核心契约与配置      | `packages/shared/src/schemas.ts`         | 配置、事件、计划、账本、纠偏的 Zod Schema；缓存与 watcher 策略拆至同目录 `*-policy.ts`       |
+| 核心契约与配置      | `packages/shared/src/schemas.ts`         | 配置、事件、计划、账本、纠偏的 Zod Schema；缓存与 watcher 策略拆至同目录 `*-policy.ts`      |
 | 安全底座与账本      | `packages/fs-guard/src/executor.ts`      | 路径沙盒、防 symlink 逃逸、原子移动/硬链接、`_Trash` 软删除、SQLite 账本与 `undo`           |
 | 监听与 L2 适配器    | `packages/watcher/src/watcher.ts`        | 文件稳定态检测、L1 队列及 `packages/watcher/src/adapters` L2 适配器                         |
 | 分类与治理管道      | `packages/pipeline/src/pipeline.ts`      | Tier-0 去重、Tier-1/1.5 规则、Tier-2 提取路由、目录治理、缓存治理与手动对账                 |
