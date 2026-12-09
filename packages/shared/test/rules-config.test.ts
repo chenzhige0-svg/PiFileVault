@@ -200,4 +200,40 @@ rules:
       mergeProposedRules(configDir, { ids: ["proposed-invoice"], sourceIds: ["wechat"] }),
     ).rejects.toBeInstanceOf(ConfigError);
   });
+
+  it("supports prepend and beforeRuleId insertion when promoting rules", async () => {
+    const first = await mergeProposedRules(configDir, {
+      ids: ["proposed-invoice"],
+      sourceIds: ["wechat"],
+      beforeRuleId: "existing-iso",
+    });
+    expect(first.promoted.map((r) => r.id)).toEqual(["proposed-invoice"]);
+
+    const loaded = loadRulesFile(path.join(configDir, "rules.yaml"), { sourceIds: ["wechat"] });
+    expect(loaded.rules.map((rule) => rule.id)).toEqual(["proposed-invoice", "existing-iso"]);
+
+    const second = await mergeProposedRules(configDir, {
+      ids: ["proposed-resume"],
+      position: "prepend",
+    });
+    expect(second.promoted.map((r) => r.id)).toEqual(["proposed-resume"]);
+    const loaded2 = loadRulesFile(path.join(configDir, "rules.yaml"), { sourceIds: ["wechat"] });
+    expect(loaded2.rules.map((rule) => rule.id)).toEqual(["proposed-resume", "proposed-invoice", "existing-iso"]);
+  });
+
+  it("validates Tier-1.5 archiveEntries and contentPattern matchers", async () => {
+    const { rule } = await appendProposedRule(configDir, {
+      id: "code-zip-manifest",
+      description: "Code project ZIP archives",
+      priority: 10,
+      extensions: [".zip"],
+      archiveEntries: ["package.json", "pyproject.toml"],
+      contentPattern: "dependencies|devDependencies",
+      targetDir: "Workspace/Code",
+      category: "Code",
+    });
+    expect(rule.priority).toBe(10);
+    expect(rule.match.archiveEntries).toEqual(["package.json", "pyproject.toml"]);
+    expect(rule.match.contentPattern).toBe("dependencies|devDependencies");
+  });
 });

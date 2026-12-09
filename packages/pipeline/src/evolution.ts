@@ -9,12 +9,13 @@ import {
   learnedRuleId,
   loadProposedRulesFile,
   loadRulesFile,
+  meaningfulFileNameTokens,
   mergeProposedRules,
   tier2RuleId,
   type LoadedConfig,
   type SourceStrategy,
 } from "@pifv/shared";
-import type { DecisionSample, Ledger } from "@pifv/fs-guard";
+import type { DecisionSample, Ledger, UndoCounterExample } from "@pifv/fs-guard";
 
 import { RuleMatcher } from "./rules.js";
 
@@ -108,6 +109,9 @@ export interface PatternCandidate {
   broad: boolean;
   reasons: string[];
   alreadyProposed: boolean;
+  totalTokens?: number;
+  costUsd?: number;
+  avgToolCalls?: number;
 }
 
 export interface PatternAnalysis {
@@ -150,6 +154,7 @@ export interface ReplayConflict {
   activeTargetDir: string;
   proposedRuleId: string;
   proposedTargetDir: string;
+  kind?: "shadowed" | "undo-regression";
 }
 
 export interface ProposalReplay {
@@ -159,6 +164,7 @@ export interface ProposalReplay {
   newHits: number;
   redundant: number;
   shadowed: number;
+  undoConflicts?: number;
   expectedMatches: number;
   expectedMismatches: number;
   conflicts: ReplayConflict[];
@@ -190,6 +196,8 @@ export interface PromoteRulesOptions {
   allowConflicts?: boolean;
   dryRun?: boolean;
   sampleLimit?: number;
+  position?: "append" | "prepend";
+  beforeRuleId?: string;
 }
 
 export interface PromoteRulesResult {
@@ -238,10 +246,87 @@ function profileFor(sample: DecisionSample, sandboxRoot: string) {
     mime: sample.mime,
     size: sample.size ?? 0,
     sha256: "0".repeat(64),
-    textPreview: "",
+    textPreview: sample.textPreview ?? "",
     metadata: { mtimeMs: sample.createdAt },
     warnings: [],
   };
+}
+
+function undoProfileFor(undo: UndoCounterExample, sandboxRoot: string) {
+  return {
+    path: path.join(sandboxRoot, undo.predictedDir, undo.fileName),
+    name: undo.fileName,
+    ext: undo.fileExt || path.extname(undo.fileName).toLowerCase(),
+    mime: undo.mime,
+    size: 0,
+    sha256: "0".repeat(64),
+    textPreview: "",
+    metadata: { mtimeMs: undo.createdAt },
+    warnings: [],
+  };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function sampleCostStats(samples: readonly DecisionSample[]): {
+  totalTokens: number;
+  costUsd: number;
+  avgToolCalls: number;
+} {
+  let totalTokens = 0;
+  let costUsd = 0;
+  let toolCalls = 0;
+  for (const sample of samples) {
+    totalTokens += (sample.inputTokens ?? 0) + (sample.outputTokens ?? 0);
+    costUsd += sample.costUsd ?? 0;
+    toolCalls += sample.toolCalls ?? 0;
+  }
+  return {
+    totalTokens,
+    costUsd,
+    avgToolCalls: samples.length > 0 ? Number((toolCalls / samples.length).toFixed(2)) : 0,
+  };
+}
+
+function subClusterByTokens(
+  samples: readonly DecisionSample[],
+  minSamples: number,
+): Array<{ token?: string; pattern?: string; samples: DecisionSample[] }> {
+  let remaining = [...samples];
+  const clusters: Array<{ token?: string; pattern?: string; samples: DecisionSample[] }> = [];
+
+  for (;;) {
+    if (remaining.length < minSamples) break;
+    const tokenBuckets = new Map<string, DecisionSample[]>();
+    for (const sample of remaining) {
+      for (const token of new Set(meaningfulFileNameTokens(sample.fileName))) {
+        const list = tokenBuckets.get(token) ?? [];
+        list.push(sample);
+        tokenBuckets.set(token, list);
+      }
+    }
+    const candidates = [...tokenBuckets.entries()]
+      .filter(([, list]) => list.length >= minSamples && list.length < remaining.length)
+      .sort((a, b) => b[1].length - a[1].length || b[0].length - a[0].length || a[0].localeCompare(b[0]));
+
+    const best = candidates[0];
+    if (!best) break;
+    const [token, matched] = best;
+    const matchedSet = new Set(matched);
+    clusters.push({ token, pattern: escapeRegExp(token), samples: matched });
+    remaining = remaining.filter((sample) => !matchedSet.has(sample));
+  }
+
+  if (remaining.length >= minSamples) {
+    const leftoverPattern = deriveNamePattern(remaining.map((sample) => sample.fileName));
+    clusters.push({
+      ...(leftoverPattern ? { pattern: leftoverPattern } : {}),
+      samples: remaining,
+    });
+  }
+  return clusters;
 }
 
 function increment(counts: Record<string, number>, key: string | undefined): void {
@@ -287,7 +372,11 @@ export class RuleEvolutionService {
       corrections,
       tier2,
       candidates: [...corrections, ...tier2].sort(
-        (left, right) => right.sampleCount - left.sampleCount || left.ruleId.localeCompare(right.ruleId),
+        (left, right) =>
+          (right.costUsd ?? 0) - (left.costUsd ?? 0) ||
+          (right.totalTokens ?? 0) - (left.totalTokens ?? 0) ||
+          right.sampleCount - left.sampleCount ||
+          left.ruleId.localeCompare(right.ruleId),
       ),
     };
   }
@@ -371,41 +460,76 @@ export class RuleEvolutionService {
     const candidates: PatternCandidate[] = [];
     for (const group of groups.values()) {
       if (group.samples.length < minSamples) continue;
-      const names = group.samples.map((sample) => sample.fileName);
-      const namePattern = deriveNamePattern(names);
+      const globalNames = group.samples.map((sample) => sample.fileName);
+      const globalPattern = deriveNamePattern(globalNames);
       const sourceIds = normalizeSourceIds(group.sourceIds);
-      const mime = group.mimeSet.size === 1 ? [...group.mimeSet][0] ?? "" : "";
-      const category =
-        mode([...group.categorySet.entries()].flatMap(([name, count]) => Array<string>(count).fill(name))) ??
-        categoryFromTargetDir(group.targetDir);
-      const broad = isBroadCandidate(group.fileExt, namePattern, sourceIds);
-      const reasons = [
-        `${group.samples.length} Tier-2 decision(s) landed in ${group.targetDir}`,
-      ];
-      if (group.fileExt) reasons.push(`extension ${group.fileExt}`);
-      if (namePattern) reasons.push(`shared filename token: ${namePattern}`);
-      if (sourceIds) reasons.push(`scoped to source(s) ${sourceIds.join(", ")}`);
-      if (broad) reasons.push("no name pattern or source scope; too broad to auto-propose");
 
-      candidates.push({
-        key: group.key,
-        source: "tier2",
-        ruleId: tier2RuleId({ key: group.key, targetDir: group.targetDir }),
-        description: `Frequent Tier-2 decisions (${group.samples.length}): ${describeSamples(group.samples)} -> ${group.targetDir}`,
-        targetDir: group.targetDir,
-        category,
-        sampleCount: group.samples.length,
-        sampleFileNames: names.slice(0, 20),
-        fileExt: group.fileExt,
-        mime,
-        ...(namePattern ? { namePattern } : {}),
-        ...(sourceIds ? { sourceIds } : {}),
-        broad,
-        reasons,
-        alreadyProposed: false,
-      });
+      const clusters = globalPattern
+        ? [{ pattern: globalPattern, samples: group.samples }]
+        : subClusterByTokens(group.samples, minSamples);
+
+      const emitCandidate = (
+        clusterSamples: DecisionSample[],
+        namePattern: string | undefined,
+        clusterToken: string | undefined,
+      ): void => {
+        const names = clusterSamples.map((sample) => sample.fileName);
+        const mime = group.mimeSet.size === 1 ? [...group.mimeSet][0] ?? "" : "";
+        const category =
+          mode([...group.categorySet.entries()].flatMap(([name, count]) => Array<string>(count).fill(name))) ??
+          categoryFromTargetDir(group.targetDir);
+        const broad = isBroadCandidate(group.fileExt, namePattern, sourceIds);
+        const costStats = sampleCostStats(clusterSamples);
+        const reasons = [
+          `${clusterSamples.length} Tier-2 decision(s) landed in ${group.targetDir}`,
+        ];
+        if (group.fileExt) reasons.push(`extension ${group.fileExt}`);
+        if (namePattern) reasons.push(`shared filename token: ${namePattern}`);
+        if (sourceIds) reasons.push(`scoped to source(s) ${sourceIds.join(", ")}`);
+        if (costStats.totalTokens > 0 || costStats.costUsd > 0) {
+          reasons.push(
+            `cost ${costStats.totalTokens} tokens ($${costStats.costUsd.toFixed(4)}), avg ${costStats.avgToolCalls} probes`,
+          );
+        }
+        if (broad) reasons.push("no name pattern or source scope; too broad to auto-propose");
+
+        const clusterKey = clusterToken ? `${group.key}|${clusterToken}` : group.key;
+        candidates.push({
+          key: clusterKey,
+          source: "tier2",
+          ruleId: tier2RuleId({ key: clusterKey, targetDir: group.targetDir }),
+          description: `Frequent Tier-2 decisions (${clusterSamples.length}): ${describeSamples(clusterSamples)} -> ${group.targetDir}`,
+          targetDir: group.targetDir,
+          category,
+          sampleCount: clusterSamples.length,
+          sampleFileNames: names.slice(0, 20),
+          fileExt: group.fileExt,
+          mime,
+          ...(namePattern ? { namePattern } : {}),
+          ...(sourceIds ? { sourceIds } : {}),
+          broad,
+          reasons,
+          alreadyProposed: false,
+          totalTokens: costStats.totalTokens,
+          costUsd: costStats.costUsd,
+          avgToolCalls: costStats.avgToolCalls,
+        });
+      };
+
+      if (clusters.length === 0) {
+        emitCandidate(group.samples, undefined, undefined);
+      } else {
+        for (const cluster of clusters) {
+          emitCandidate(cluster.samples, cluster.pattern, cluster.token);
+        }
+      }
     }
-    return candidates.sort((left, right) => right.sampleCount - left.sampleCount);
+    return candidates.sort(
+      (left, right) =>
+        (right.costUsd ?? 0) - (left.costUsd ?? 0) ||
+        (right.totalTokens ?? 0) - (left.totalTokens ?? 0) ||
+        right.sampleCount - left.sampleCount,
+    );
   }
 
   async writeCandidates(
@@ -442,7 +566,9 @@ export class RuleEvolutionService {
           ...(candidate.mime ? { mimePrefixes: [candidate.mime] } : {}),
           ...(candidate.namePattern ? { namePattern: candidate.namePattern } : {}),
           ...(candidate.sourceIds ? { sourceIds: candidate.sourceIds } : {}),
-          ...(candidate.strategy ? { strategy: candidate.strategy } : {}),
+          ...(candidate.strategy && candidate.strategy !== "lifecycle-archive"
+            ? { strategy: candidate.strategy }
+            : {}),
           targetDir: candidate.targetDir,
           category: candidate.category,
           confidence: candidate.source === "correction" ? 0.85 : 0.9,
@@ -466,6 +592,7 @@ export class RuleEvolutionService {
     const samples = this.ledger.listReplaySamples(
       Math.max(1, Math.min(options.sampleLimit ?? 1_000, 10_000)),
     );
+    const undoExamples = this.ledger.listUndoCounterExamples(500);
 
     const activeMatcher = new RuleMatcher(active.rules);
     const combinedMatcher = new RuleMatcher([...active.rules, ...proposed.rules]);
@@ -483,6 +610,7 @@ export class RuleEvolutionService {
       newHits: 0,
       redundant: 0,
       shadowed: 0,
+      undoConflicts: 0,
       expectedMatches: 0,
       expectedMismatches: 0,
       conflicts: [],
@@ -541,8 +669,31 @@ export class RuleEvolutionService {
       });
     }
 
+    for (const undo of undoExamples) {
+      const profile = undoProfileFor(undo, this.config.agent.sandbox.root);
+      proposalMatchers.forEach(({ rule, matcher }, index) => {
+        const plan = matcher.match(profile, "move");
+        if (!plan) return;
+        if (plan.targetDir.toLowerCase() !== undo.predictedDir.toLowerCase()) return;
+        const stat = proposals[index];
+        if (!stat) return;
+        stat.undoConflicts = (stat.undoConflicts ?? 0) + 1;
+        if (stat.conflicts.length < 20) {
+          stat.conflicts.push({
+            sampleName: undo.fileName,
+            expectedDir: `_Undo(${undo.reason ?? "rejected earlier"})`,
+            activeRuleId: "user-undo",
+            activeTargetDir: undo.predictedDir,
+            proposedRuleId: rule.id,
+            proposedTargetDir: plan.targetDir,
+            kind: "undo-regression",
+          });
+        }
+      });
+    }
+
     const warnings: string[] = [];
-    if (samples.length === 0) {
+    if (samples.length === 0 && undoExamples.length === 0) {
       warnings.push("No historical decisions yet; replay has nothing to compare.");
     }
     if (sizeUnknown > 0) {
@@ -558,7 +709,10 @@ export class RuleEvolutionService {
       active: { matched: activeMatched, expectedMismatches: activeMismatches, byRule: activeByRule },
       combined: { matched: combinedMatched, newHits, byRule: combinedByRule },
       proposals: proposals.filter((proposal) => proposedIds.has(proposal.ruleId)),
-      totalConflicts: proposals.reduce((total, proposal) => total + proposal.shadowed, 0),
+      totalConflicts: proposals.reduce(
+        (total, proposal) => total + proposal.shadowed + (proposal.undoConflicts ?? 0),
+        0,
+      ),
       warnings,
     };
   }
@@ -571,10 +725,12 @@ export class RuleEvolutionService {
     const relevant = selected
       ? replay.proposals.filter((proposal) => selected.has(proposal.ruleId))
       : replay.proposals;
-    const conflicts = relevant.reduce((total, proposal) => total + proposal.shadowed, 0);
+    const shadowedConflicts = relevant.reduce((total, proposal) => total + proposal.shadowed, 0);
+    const undoConflicts = relevant.reduce((total, proposal) => total + (proposal.undoConflicts ?? 0), 0);
+    const conflicts = shadowedConflicts + undoConflicts;
     if (conflicts > 0 && !options.allowConflicts) {
       throw new ConfigError(
-        `Replay found ${conflicts} conflict(s) where an active rule shadows a proposal. ` +
+        `Replay found ${conflicts} conflict(s) (${shadowedConflicts} shadowed, ${undoConflicts} undo regression). ` +
           "Run `pifv rules test` and either edit the proposal or pass --allow-conflicts deliberately.",
       );
     }
@@ -582,6 +738,8 @@ export class RuleEvolutionService {
     const merge = await mergeProposedRules(this.config.configDir, {
       ...(options.ids ? { ids: options.ids } : {}),
       ...(options.dryRun ? { dryRun: true } : {}),
+      ...(options.position ? { position: options.position } : {}),
+      ...(options.beforeRuleId ? { beforeRuleId: options.beforeRuleId } : {}),
       sourceIds: this.config.sources.sources.map((source) => source.id),
     });
     return { replay, merge };

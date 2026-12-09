@@ -12,6 +12,8 @@ sources:
     adapter: generic-download
     root: 'D:\PiFileVault\_Inbox_Test'
     strategy: move
+    # L1 inboxes are user assets, never disposable cache.
+    role: asset
     # L1 only watches top-level files. Recursively moving files out of an
     # extracted project/green-software folder would dismantle it one file at a
     # time; directory-level transactions are a later phase.
@@ -24,32 +26,157 @@ sources:
       - .partial
       - .filepart
       - .opdownload
+      - .!ut
+      - .aria2
+      - .xltd
+      - .xltd.cfg
+      - .td
+      - .td.cfg
+      - .baiduyun.p.downloading
+      - .downloading
+      - .!qb
+      - .bc!
+      - .fdmdownload
+      - .idm
     ignoreNamePatterns:
       - '^~\\$'
       - '^\\.DS_Store$'
       - '^Thumbs\\.db$'
       - '^desktop\\.ini$'
 
-  # L2: WeChat-shaped fixture directory. Disabled on purpose. To try it against
-  # a real installation, point root at a *copy* of the cache and keep strategy
-  # at `copy` or `index-only`; L2 sources reject `move` at config load time.
+  # L1: real user Downloads directory. Disabled by default for sandbox safety;
+  # enable once with `pifv sources enable-downloads` (or `enabled: true`).
+  - id: l1-user-downloads
+    kind: l1
+    enabled: false
+    adapter: generic-download
+    root: '~/Downloads'
+    strategy: move
+    role: asset
+    maxDepth: 0
+    ignoreExtensions:
+      - .crdownload
+      - .part
+      - .tmp
+      - .download
+      - .partial
+      - .filepart
+      - .opdownload
+      - .!ut
+      - .aria2
+      - .xltd
+      - .xltd.cfg
+      - .td
+      - .td.cfg
+      - .baiduyun.p.downloading
+      - .downloading
+      - .!qb
+      - .bc!
+      - .fdmdownload
+      - .idm
+    ignoreNamePatterns:
+      - '^~\\$'
+      - '^\\.DS_Store$'
+      - '^Thumbs\\.db$'
+      - '^desktop\\.ini$'
+
+  # L2: WeChat 3.x (WeChat Files) and 4.x (xwechat_files). Disabled on purpose.
+  # Point root at a *copy* of the account tree, never the live cache.
+  #
+  # The adapter treats only these as user assets:
+  #   3.x: <account>/FileStorage/File/YYYY-MM/<file>
+  #   4.x: <account>/msg/file/YYYY-MM/<file>
+  # Thumb / Avatar / Emoji / Cache / Image / Video / Attach are classified as
+  # cache (visible to `pifv cache audit`, never copied into Workspace under the
+  # default copy strategy). Databases and config files are protected.
+  # `.dat` under FileStorage/File is allowed; encrypted Image/*.dat is cache and
+  # is not decoded in this phase.
   - id: l2-wechat-demo
     kind: l2
     enabled: false
-    adapter: wechat-stub
+    adapter: wechat
+    software: WeChat
+    # mixed: the adapter decides asset vs cache per entry.
+    role: mixed
     root: 'D:\PiFileVault\_Fixtures\wechat'
     strategy: copy
-    maxDepth: 3
+    maxDepth: 5
+    # `copy` archives every accepted asset. To keep recent files in place and
+    # archive only cold ones, use:
+    #   strategy: lifecycle-archive
+    #   lifecycle:
+    #     minAgeDays: 30
+    #     archiveStrategy: hardlink
+    #   hardlinkFallback: copy   # Windows C:/D: cross-volume safety
+    cacheGovernance:
+      bloatWarnThresholdMb: 2048
+      coldCacheDays: 30
+      softDeleteObservationDays: 7
+    hardlinkFallback: fail
+    # Cold files above this aggregate size are reported as bloated for this
+    # source. Omit to use cacheGovernance.bloatThresholdBytes.
+    # bloatThresholdBytes: 536870912
     ignoreExtensions:
       - .db
       - .db-shm
       - .db-wal
       - .ini
       - .tmp
-      - .dat
     ignoreNamePatterns:
-      - '^thumb'
-      - '^avatar'
-      - '^emoji'
       - '^~\\$'
       - '^\\.'
+
+  # L2: Baidu Netdisk / Aliyun Drive / Quark download roots. The adapter
+  # defaults to role=asset, strategy=lifecycle-archive and maxDepth=6:
+  # recent files stay in place, cold files are archived with `lifecycle`.
+  # The top meaningful source folder is carried as the project clue.
+  - id: l2-cloud-drive
+    kind: l2
+    enabled: false
+    adapter: cloud-drive
+    # strategy omitted -> lifecycle-archive from the adapter preset
+    # role omitted -> asset from the adapter preset
+    root: 'D:\PiFileVault\_Fixtures\cloud-drive'
+    lifecycle:
+      minAgeDays: 30
+      archiveStrategy: copy
+    # Optional when the sandbox and source are on different volumes:
+    # hardlinkFallback: copy
+
+  # L2: Obsidian / Zotero / Calibre reference vaults. Index-only is enforced
+  # at config load and again by the adapter: the vault is never copied or
+  # moved. Frontmatter, Calibre metadata.opf and JSON exports are lifted into
+  # SourceContext and indexed for L3 cross-source search.
+  - id: l2-knowledge-vault
+    kind: l2
+    enabled: false
+    adapter: knowledge-vault
+    role: asset
+    root: 'D:\PiFileVault\_Fixtures\knowledge-vault'
+    strategy: index-only
+    maxDepth: 6
+
+  # L2: Snipaste / OBS / Jianying / CapCut export folders. Project folder names
+  # and name-adjacent .json/.info.json sidecars become prompt evidence; the
+  # router only renames low-information names such as 未命名/export/timestamp.
+  - id: l2-app-export
+    kind: l2
+    enabled: false
+    adapter: app-export
+    role: asset
+    root: 'D:\PiFileVault\_Fixtures\app-export'
+    strategy: copy
+    maxDepth: 4
+
+  # L2: pure consumption caches (browser / Electron / render / update). This
+  # source is audit-only: the normal pipeline skips every cache entry, and
+  # `pifv cache audit --source l2-cache-store` produces volume totals plus a
+  # review-only cleanup manifest. `pifv cache stage` is the reversible step.
+  - id: l2-cache-store
+    kind: l2
+    enabled: false
+    adapter: cache-store
+    role: cache
+    root: 'D:\PiFileVault\_Fixtures\cache-store'
+    strategy: index-only
+    maxDepth: 8

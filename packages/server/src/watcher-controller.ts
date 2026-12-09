@@ -1,0 +1,264 @@
+import type { FileEvent } from "@pifv/shared";
+import type { PipelineRuntime } from "@pifv/pipeline";
+import { startSandboxMonitor, type SandboxMonitorHandle } from "@pifv/pipeline";
+import {
+  createAdapter,
+  startWatcher,
+  type WatcherHandle,
+  type WatcherSource,
+} from "@pifv/watcher";
+import type { WatcherStatus } from "@pifv/api-contract";
+
+import { ServerError } from "./errors.js";
+import type { EventBus } from "./event-bus.js";
+
+export interface WatcherControllerOptions {
+  getRuntime: () => PipelineRuntime;
+  events: EventBus;
+  retryIntervalMs?: number;
+}
+
+function watchedSources(runtime: PipelineRuntime): WatcherSource[] {
+  return runtime.config.sources.sources
+    .filter((source) => source.enabled)
+    .map((source) => ({ source, adapter: createAdapter(source) }));
+}
+
+/**
+ * Owns the three long-running loops exposed by the web API: source watching,
+ * sandbox reconciliation, and the retry queue drain. The controller never
+ * reaches around `PipelineRuntime`; all mutations still flow through the
+ * pipeline and fs-guard.
+ */
+export class WatcherController {
+  private readonly getRuntime: () => PipelineRuntime;
+  private readonly events: EventBus;
+  private readonly retryIntervalMs: number;
+  private watcher?: WatcherHandle;
+  private monitor?: SandboxMonitorHandle;
+  private retryTimer?: NodeJS.Timeout;
+  private startedAt?: number;
+  private processedCount = 0;
+  private failedCount = 0;
+  private lastEventAt?: number;
+  private lastError?: string;
+  private dryRun = false;
+  private draining = false;
+
+  constructor(options: WatcherControllerOptions) {
+    this.getRuntime = options.getRuntime;
+    this.events = options.events;
+    this.retryIntervalMs = Math.max(1_000, options.retryIntervalMs ?? 5_000);
+  }
+
+  get running(): boolean {
+    return this.watcher !== undefined;
+  }
+
+  status(): WatcherStatus {
+    return {
+      running: this.running,
+      ...(this.startedAt !== undefined ? { startedAt: this.startedAt } : {}),
+      watchedRoots: this.watcher?.watchedRoots ?? [],
+      dryRun: this.dryRun,
+      processedCount: this.processedCount,
+      failedCount: this.failedCount,
+      ...(this.lastEventAt !== undefined ? { lastEventAt: this.lastEventAt } : {}),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    };
+  }
+
+  async start(options: { dryRun?: boolean } = {}): Promise<WatcherStatus> {
+    if (this.watcher) {
+      throw new ServerError(409, "WATCHER_ALREADY_RUNNING", "Watcher is already running");
+    }
+    const runtime = this.getRuntime();
+    const dryRun = options.dryRun ?? runtime.config.agent.dryRun;
+    const sources = watchedSources(runtime);
+    if (sources.length === 0) {
+      throw new ServerError(409, "NO_ENABLED_SOURCES", "No enabled sources to watch");
+    }
+
+    this.processedCount = 0;
+    this.failedCount = 0;
+    this.lastError = undefined;
+    this.startedAt = Date.now();
+    this.dryRun = dryRun;
+
+    try {
+      this.watcher = await startWatcher({
+        sources,
+        stabilityMs: runtime.config.agent.watcher.stabilityMs,
+        pollIntervalMs: runtime.config.agent.watcher.pollIntervalMs,
+        stabilityTimeoutMs: runtime.config.agent.watcher.stabilityTimeoutMs,
+        concurrency: runtime.config.agent.watcher.concurrency,
+        onEvent: (event) => this.handleEvent(event, dryRun),
+        onError: (error, context) => this.reportError(error, context),
+      });
+      this.monitor = await startSandboxMonitor({
+        config: runtime.config,
+        reconciler: runtime.reconciler,
+        dryRun,
+        onReconcile: (report) => {
+          this.events.publish({
+            type: "sandbox.reconciled",
+            payload: {
+              dryRun: report.dryRun,
+              changesCount: report.changes.length,
+              promotedCount: report.promoted.length,
+            },
+          });
+        },
+        onError: (error) => this.reportError(error, "sandbox-monitor"),
+      });
+    } catch (error) {
+      await this.stop().catch(() => undefined);
+      throw error;
+    }
+
+    this.retryTimer = setInterval(() => {
+      void this.drainRetries();
+    }, this.retryIntervalMs);
+    this.retryTimer.unref();
+
+    this.events.publish({
+      type: "watcher.started",
+      payload: {
+        watchedRoots: this.watcher.watchedRoots,
+        dryRun,
+      },
+    });
+    return this.status();
+  }
+
+  async stop(): Promise<WatcherStatus> {
+    const wasRunning = this.running;
+    if (this.retryTimer) {
+      clearInterval(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+    const watcher = this.watcher;
+    const monitor = this.monitor;
+    this.watcher = undefined;
+    this.monitor = undefined;
+    await watcher?.close().catch(() => undefined);
+    await monitor?.close().catch(() => undefined);
+    this.startedAt = undefined;
+
+    if (wasRunning) {
+      this.events.publish({
+        type: "watcher.stopped",
+        payload: { reason: "user requested stop" },
+      });
+    }
+    return this.status();
+  }
+
+  async updateSources(): Promise<{ added: string[]; removed: string[] }> {
+    if (!this.watcher) return { added: [], removed: [] };
+    const runtime = this.getRuntime();
+    return this.watcher.updateSources(watchedSources(runtime));
+  }
+
+  private async handleEvent(event: FileEvent, dryRun: boolean): Promise<void> {
+    const runtime = this.getRuntime();
+    this.lastEventAt = Date.now();
+    try {
+      const result = await runtime.pipeline.process(event.path, {
+        sourceId: event.sourceId,
+        adapterId: event.adapterId,
+        entryType: event.entryType,
+        ...(event.sourceContext ? { sourceContext: event.sourceContext } : {}),
+        dryRun,
+      });
+      this.processedCount += 1;
+
+      if (result.status === "skipped") {
+        this.events.publish({
+          type: "file.processed",
+          payload: {
+            sourceId: event.sourceId,
+            sourcePath: event.path,
+            targetPath: null,
+            status: "skipped",
+            tier: 0,
+            reason: result.reason,
+          },
+        });
+        return;
+      }
+
+      this.events.publish({
+        type: "file.processed",
+        payload: {
+          sourceId: event.sourceId,
+          sourcePath: event.path,
+          targetPath: result.targetPath,
+          status: result.status,
+          tier: result.tier,
+          txId: result.record.txId,
+          ...(result.record.review ? { review: true } : {}),
+          ...(result.plan.reasons.length > 0 ? { reason: result.plan.reasons[0] } : {}),
+        },
+      });
+      if (result.record.review) {
+        this.events.publish({
+          type: "review.created",
+          payload: {
+            txId: result.record.txId,
+            fileName: result.record.originalName ?? event.path.split(/[\\/]/).at(-1) ?? event.path,
+            ...(result.record.suggestedDir ? { suggestedDir: result.record.suggestedDir } : {}),
+          },
+        });
+      }
+    } catch (error) {
+      this.failedCount += 1;
+      const message = error instanceof Error ? error.message : String(error);
+      this.lastError = message;
+      this.events.publish({
+        type: "file.failed",
+        payload: {
+          sourceId: event.sourceId,
+          sourcePath: event.path,
+          error: message,
+        },
+      });
+    }
+  }
+
+  private async drainRetries(): Promise<void> {
+    if (this.draining || !this.watcher) return;
+    this.draining = true;
+    try {
+      const runtime = this.getRuntime();
+      const outcomes = await runtime.pipeline.retryDueTasks({ dryRun: this.dryRun });
+      for (const outcome of outcomes) {
+        this.events.publish({
+          type: "retry.completed",
+          payload: {
+            path: outcome.path,
+            sourceId: outcome.sourceId,
+            status: outcome.status,
+            ...(outcome.result && outcome.result.status !== "skipped"
+              ? { txId: outcome.result.record.txId }
+              : {}),
+            ...(outcome.error ? { error: outcome.error } : {}),
+          },
+        });
+      }
+    } catch (error) {
+      this.reportError(error, "retry-drain");
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private reportError(error: unknown, context: string): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.lastError = message;
+    this.events.publish({
+      type: "watcher.error",
+      payload: { message, context },
+    });
+  }
+}

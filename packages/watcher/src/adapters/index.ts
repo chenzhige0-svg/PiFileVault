@@ -1,21 +1,62 @@
 import type { SourcePolicy } from "@pifv/shared";
 
 import type { SourceAdapter } from "./base.js";
+import { AppExportAdapter } from "./app-export.js";
+import { CacheStoreAdapter } from "./cache-store.js";
+import { CloudDriveAdapter } from "./cloud-drive.js";
 import { GenericDownloadAdapter } from "./generic-download.js";
-import { WeChatStubAdapter } from "./wechat-stub.js";
+import { KnowledgeVaultAdapter } from "./knowledge-vault.js";
+import { DeclarativeThirdPartyAdapter } from "./third-party-base.js";
+import { WeChatAdapter, WeChatStubAdapter } from "./wechat.js";
 
 export * from "./base.js";
+export * from "./app-export.js";
+export * from "./cache-store.js";
+export * from "./cloud-drive.js";
+export * from "./context.js";
+export * from "./entry.js";
 export * from "./generic-download.js";
+export * from "./knowledge-vault.js";
 export * from "./third-party-base.js";
+export * from "./wechat.js";
 export * from "./wechat-stub.js";
 
+export type AdapterFactory = (policy: SourcePolicy) => SourceAdapter;
+
+const adapterRegistry = new Map<string, AdapterFactory>([
+  ["generic-download", (policy) => new GenericDownloadAdapter(policy)],
+  ["wechat", (policy) => new WeChatAdapter(policy)],
+  ["wechat-stub", (policy) => new WeChatStubAdapter(policy)],
+  ["cloud-drive", (policy) => new CloudDriveAdapter(policy)],
+  ["knowledge-vault", (policy) => new KnowledgeVaultAdapter(policy)],
+  ["app-export", (policy) => new AppExportAdapter(policy)],
+  ["cache-store", (policy) => new CacheStoreAdapter(policy)],
+  ["declarative", (policy) => new DeclarativeThirdPartyAdapter(policy)],
+  ["third-party", (policy) => new DeclarativeThirdPartyAdapter(policy)],
+  ["generic-third-party", (policy) => new DeclarativeThirdPartyAdapter(policy)],
+]);
+
+/** Registers a custom source adapter factory at runtime. */
+export function registerAdapter(adapterId: string, factory: AdapterFactory): void {
+  adapterRegistry.set(adapterId, factory);
+}
+
+export function listRegisteredAdapters(): string[] {
+  return [...adapterRegistry.keys()];
+}
+
 export function createAdapter(policy: SourcePolicy): SourceAdapter {
-  switch (policy.adapter) {
-    case "generic-download":
-      return new GenericDownloadAdapter(policy);
-    case "wechat-stub":
-      return new WeChatStubAdapter(policy);
-    default:
-      throw new Error(`Unknown source adapter "${policy.adapter}" for source ${policy.id}`);
+  const registered = adapterRegistry.get(policy.adapter);
+  if (registered) return registered(policy);
+
+  const hasDeclarativeFilters = Boolean(
+    policy.includeExtensions?.length ||
+      policy.includeNamePatterns?.length ||
+      policy.ignoreDirNames?.length ||
+      policy.ignorePathPatterns?.length,
+  );
+  if (policy.kind === "l2" && hasDeclarativeFilters) {
+    return new DeclarativeThirdPartyAdapter(policy);
   }
+  throw new Error(`Unknown source adapter "${policy.adapter}" for source ${policy.id}`);
 }

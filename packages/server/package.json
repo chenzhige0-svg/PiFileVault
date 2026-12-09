@@ -1,0 +1,35 @@
+{
+  "name": "@pifv/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first HTTP + SSE daemon layer for PiFileVault",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@hono/node-server": "^2.1.11",
+    "@pifv/api-contract": "workspace:*",
+    "@pifv/fs-guard": "workspace:*",
+    "@pifv/pi-bridge": "workspace:*",
+    "@pifv/pi-file-tools": "workspace:*",
+    "@pifv/pipeline": "workspace:*",
+    "@pifv/shared": "workspace:*",
+    "@pifv/watcher": "workspace:*",
+    "hono": "^4.13.24",
+    "zod": "^4.6.7"
+  }
+}

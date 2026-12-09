@@ -4,12 +4,14 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { withRouterContext } from "../src/router-roots.js";
 import registerRouterTools, {
   listDirectory,
   listZipEntryNames,
   normalizeSubmittedPlan,
   readTextFile,
   readZipEntry,
+  searchLedgerRecords,
 } from "../src/router-tools.extension.js";
 
 function storedZip(entries: Record<string, string>): Buffer {
@@ -114,6 +116,52 @@ describe("router read-only tools", () => {
     registerRouterTools(api as unknown as Parameters<typeof registerRouterTools>[0]);
     expect(names).toContain("pifv_submit_plan");
     expect(names).toContain("pifv_list_dir");
+    expect(names).toContain("pifv_search_ledger");
+    expect(names).toContain("pifv_probe_file");
+  });
+
+  it("enforces per-file narrowed read roots and blocks sibling/foreign-source reads", async () => {
+    const workspace = path.join(root, "Workspace");
+    const inbox = path.join(root, "_Inbox_Test");
+    const foreignSource = path.join(root, "_WeChat");
+    await mkdir(workspace, { recursive: true });
+    await mkdir(inbox, { recursive: true });
+    await mkdir(foreignSource, { recursive: true });
+
+    const currentFile = path.join(inbox, "current.txt");
+    const siblingFile = path.join(inbox, "private-sibling.txt");
+    const foreignFile = path.join(foreignSource, "chat-secret.txt");
+    await writeFile(currentFile, "current file content", "utf8");
+    await writeFile(siblingFile, "sibling secret", "utf8");
+    await writeFile(foreignFile, "wechat secret", "utf8");
+
+    await withRouterContext(
+      {
+        roots: [workspace],
+        readableFiles: [currentFile],
+        listOnlyDirs: [inbox],
+        excludedRoots: [foreignSource],
+        searchLedger: async () => [
+          {
+            path: path.join(workspace, "Finance", "old.pdf"),
+            originalName: "old.pdf",
+            ext: ".pdf",
+            mime: "application/pdf",
+            category: "Finance",
+            tags: ["invoice"],
+            targetDir: "Workspace/Finance",
+          },
+        ],
+      },
+      async () => {
+        await expect(readTextFile(currentFile)).resolves.toContain("current file content");
+        await expect(listDirectory(inbox, 2)).resolves.toContain("current.txt");
+        await expect(readTextFile(siblingFile)).rejects.toThrow(/outside/);
+        await expect(readTextFile(foreignFile)).rejects.toThrow(/another source/);
+        await expect(listDirectory(foreignSource)).rejects.toThrow(/another source/);
+        await expect(searchLedgerRecords({ query: "old" })).resolves.toContain("Workspace/Finance");
+      },
+    );
   });
 
   it("normalizes a submitted plan and rejects path escapes", () => {

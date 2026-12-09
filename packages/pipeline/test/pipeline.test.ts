@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -476,5 +476,74 @@ describe("tiered pipeline", () => {
     await expect(env.review.resolve(result.record.txId, { approve: true })).rejects.toThrow(
       /no suggested directory/,
     );
+  });
+
+  it("observes a cache entry in place without extraction or a router call", async () => {
+    const mock = new MockRouter();
+    const classify = vi.fn((input: RouterInput) => mock.classify(input));
+    env = await createTestEnvironment(tempDir, {
+      kind: "l2",
+      strategy: "lifecycle-archive",
+      router: { id: "mock", classify },
+    });
+
+    const source = path.join(env.sourceRoot, "cache", "thumb", "preview.jpg");
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, "cache bytes", "utf8");
+
+    const result = mustProcess(
+      await env.pipeline.process(source, {
+        sourceContext: {
+          entryClass: "cache",
+          classificationReason: 'cache directory "thumb"',
+          software: "WeChat",
+        },
+      }),
+    );
+
+    expect(result.tier).toBe(0);
+    expect(result.plan.strategy).toBe("index-only");
+    expect(result.plan.category).toBe("Cache");
+    expect(result.targetPath).toBeNull();
+    expect(classify).not.toHaveBeenCalled();
+    await expect(stat(source)).resolves.toBeTruthy();
+    expect(env.ledger.stats().files).toBe(1);
+    expect(env.ledger.searchFiles({ sourceId: "test-source" })[0]?.sourceContext).toMatchObject({
+      software: "WeChat",
+      entryClass: "cache",
+    });
+  });
+
+  it("archives only cold lifecycle files and leaves hot files in place", async () => {
+    env = await createTestEnvironment(tempDir, {
+      kind: "l2",
+      strategy: "lifecycle-archive",
+      source: { lifecycle: { minAgeDays: 30, archiveStrategy: "copy" } },
+    });
+
+    const cold = path.join(env.sourceRoot, "cache", "cold.jpg");
+    const hot = path.join(env.sourceRoot, "cache", "hot.jpg");
+    await mkdir(path.dirname(cold), { recursive: true });
+    await writeFile(cold, "cold bytes", "utf8");
+    await writeFile(hot, "hot bytes", "utf8");
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    await utimes(cold, old, old);
+
+    const coldResult = mustProcess(
+      await env.pipeline.process(cold, { sourceContext: { entryClass: "cache" } }),
+    );
+    expect(coldResult.tier).toBe(2);
+    expect(coldResult.plan.strategy).toBe("copy");
+    expect(coldResult.targetPath).toContain(path.join("Workspace", "Media", "Images"));
+    await expect(stat(cold)).resolves.toBeTruthy();
+    await expect(stat(coldResult.targetPath as string)).resolves.toBeTruthy();
+
+    const hotResult = mustProcess(
+      await env.pipeline.process(hot, { sourceContext: { entryClass: "cache" } }),
+    );
+    expect(hotResult.tier).toBe(0);
+    expect(hotResult.plan.strategy).toBe("index-only");
+    expect(hotResult.targetPath).toBeNull();
+    await expect(stat(hot)).resolves.toBeTruthy();
   });
 });

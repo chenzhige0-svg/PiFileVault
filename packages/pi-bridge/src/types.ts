@@ -4,6 +4,7 @@ import type {
   DirectorySnapshot,
   FeedbackEvent,
   FileProfile,
+  PythonSidecarPool,
   SourceStrategy,
 } from "@pifv/shared";
 
@@ -22,6 +23,14 @@ export interface RouterSourcePolicy {
   adapter: string;
   strategy: SourceStrategy;
   root: string;
+  /** asset / cache / mixed; explains why a cache entry is observed in place. */
+  role?: "asset" | "cache" | "mixed";
+  software?: string;
+  lifecycle?: {
+    minAgeDays: number;
+    archiveStrategy: "copy" | "hardlink";
+  };
+  hardlinkFallback?: "fail" | "copy";
 }
 
 export interface RouterInput {
@@ -132,10 +141,41 @@ export interface PiSessionHandle {
   dispose(): void;
 }
 
+export interface LedgerSearchHit {
+  path: string;
+  originalName?: string;
+  ext: string;
+  mime: string;
+  category?: string;
+  tags: string[];
+  summary?: string;
+  targetDir?: string;
+  sourceId?: string;
+}
+
+export type RouterLedgerSearchFn = (query: {
+  query?: string;
+  extension?: string;
+  category?: string;
+  limit?: number;
+}) => LedgerSearchHit[] | Promise<LedgerSearchHit[]>;
+
 export interface PiSessionRequest {
   /** Read roots for the confined tools; never taken from model output. */
   roots: string[];
+  /** Exact files outside `roots` that may be read/probed (the file being classified). */
+  readableFiles?: string[];
+  /** Directories allowed only for shallow depth<=1 listing (the file's parent dir). */
+  listOnlyDirs?: string[];
+  /** Foreign source roots explicitly blocked even if nested inside sandboxRoot. */
+  excludedRoots?: string[];
   tools: boolean;
+  /** Cache-stable system prompt for this classification. */
+  systemPrompt?: string;
+  /** Optional read-only ledger lookup injected by the runtime host. */
+  searchLedger?: RouterLedgerSearchFn;
+  /** Shared Python sidecar pool for deep document/office/archive/image probes. */
+  sidecarPool?: PythonSidecarPool;
 }
 
 export interface PiSessionFactory {
@@ -145,6 +185,8 @@ export interface PiSessionFactory {
 
 export interface SemanticRouter {
   readonly id: "mock" | "pi";
+  /** True when the router provides interactive exploration probe tools. */
+  readonly supportsTools?: boolean;
   classify(input: RouterInput, options?: ClassifyOptions): Promise<ActionPlan>;
   /** Batch mode for callers that already have a list of files. */
   classifyBatch?(inputs: RouterInput[], options?: BatchClassifyOptions): Promise<BatchClassifyResult[]>;

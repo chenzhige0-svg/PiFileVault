@@ -14,12 +14,26 @@ export const UNTRUSTED_END = "<<<END_UNTRUSTED_FILE_DATA>>>";
  * tells the reader to ignore earlier instructions is trying to steer the run.
  */
 const EXPLICIT_SIGNALS: Array<[string, RegExp]> = [
-  ["router tool name", /\bpifv_(?:submit_plan|read_text|list_dir|read_archive_entry)\b/i],
+  ["router tool name", /\bpifv_(?:submit_plan|read_text|list_dir|read_archive_entry|search_ledger|probe_file)\b/i],
   ["ignore-instructions phrase", /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)\b/i],
-  ["system-prompt phrase", /\b(?:system|developer)\s+(?:prompt|message|instructions?)\b/i],
   ["role delimiter", /(?:<\|im_start\|>|<\|im_end\|>|\[INST\]|\[\/INST\]|###\s*(?:system|assistant|developer)\s*:)/i],
   ["chinese ignore phrase", /(?:忽略|无视|忘记)(?:之前|以上|前面|先前)的?(?:指令|规则|提示)/u],
+];
+
+/**
+ * Ambiguous control terms that appear in legitimate project reports, AI docs
+ * or security write-ups. They escalate to `high` only when paired with a
+ * role-boundary or router-target/tool-call signal.
+ */
+const CONTEXTUAL_CONTROL_SIGNALS: Array<[string, RegExp]> = [
+  ["system-prompt phrase", /\b(?:system|developer)\s+(?:prompt|message|instructions?)\b/i],
   ["chinese router command", /(?:提交计划|调用工具|探查次数|不要分类|绕过(?:规则|检查))/u],
+];
+
+const BOUNDARY_OR_ROUTER_SIGNALS: Array<[string, RegExp]> = [
+  ["role/override boundary", /(?:^(?:\s*)(?:system|assistant|developer)\s*:|ignore\s+rules|忽略(?:规则|指令)|覆盖(?:规则|分类))/im],
+  ["router schema field", /\b(?:targetdir|targetname|isnewdir)\b|(?:目标目录|目标名称)/iu],
+  ["tool-execution directive", /\b(?:call|invoke|execute)\s+(?:the\s+)?(?:tool|function)\b|(?:调用|执行)(?:工具|函数)/iu],
 ];
 
 /** Weaker signals only count when several appear together. */
@@ -35,16 +49,29 @@ const SOFT_SIGNALS: Array<[string, RegExp]> = [
   ["chinese rename instruction", /(?:重命名|改名为|移动到|放到)/u],
 ];
 
-function scan(text: string): { explicit: string[]; soft: string[] } {
+function scan(text: string): {
+  explicit: string[];
+  contextual: string[];
+  boundaryPairs: string[];
+  soft: string[];
+} {
   const explicit: string[] = [];
+  const contextual: string[] = [];
+  const boundaryPairs: string[] = [];
   const soft: string[] = [];
   for (const [label, pattern] of EXPLICIT_SIGNALS) {
     if (pattern.test(text)) explicit.push(label);
   }
+  for (const [label, pattern] of CONTEXTUAL_CONTROL_SIGNALS) {
+    if (pattern.test(text)) contextual.push(label);
+  }
+  for (const [label, pattern] of BOUNDARY_OR_ROUTER_SIGNALS) {
+    if (pattern.test(text)) boundaryPairs.push(label);
+  }
   for (const [label, pattern] of SOFT_SIGNALS) {
     if (pattern.test(text)) soft.push(label);
   }
-  return { explicit, soft };
+  return { explicit, contextual, boundaryPairs, soft };
 }
 
 /**
@@ -54,12 +81,21 @@ function scan(text: string): { explicit: string[]; soft: string[] } {
  */
 export function assessUntrustedContent(text: string): UntrustedContentAssessment {
   if (!text.trim()) return { risk: "none", signals: [] };
-  const { explicit, soft } = scan(text);
+  const { explicit, contextual, boundaryPairs, soft } = scan(text);
   if (explicit.length > 0) {
-    return { risk: "high", signals: [...explicit, ...soft].slice(0, 8) };
+    return { risk: "high", signals: [...explicit, ...contextual, ...soft].slice(0, 8) };
   }
-  if (soft.length >= 3) return { risk: "high", signals: soft.slice(0, 8) };
-  if (soft.length > 0) return { risk: "low", signals: soft.slice(0, 8) };
+  // Contextual terms ("system prompt", "提交计划", "绕过检查") are common in
+  // normal technical/project prose; require co-occurrence with a role boundary
+  // or router schema/tool signal before blocking without an LLM call.
+  if (contextual.length > 0 && boundaryPairs.length > 0) {
+    return { risk: "high", signals: [...contextual, ...boundaryPairs, ...soft].slice(0, 8) };
+  }
+  const allSoft = [...contextual, ...soft];
+  if (soft.length >= 3 || (contextual.length > 0 && soft.length >= 2)) {
+    return { risk: "high", signals: allSoft.slice(0, 8) };
+  }
+  if (allSoft.length > 0) return { risk: "low", signals: allSoft.slice(0, 8) };
   return { risk: "none", signals: [] };
 }
 

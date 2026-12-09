@@ -34,6 +34,16 @@ const GENERIC_TOKENS = new Set([
   "temporary",
   "download",
   "downloads",
+  "output",
+  "outputs",
+  "export",
+  "exports",
+  "render",
+  "renders",
+  "recording",
+  "recordings",
+  "capture",
+  "captures",
   "received",
   "attachment",
   "img",
@@ -78,6 +88,54 @@ function isUsefulToken(token: string): boolean {
 /** Tokens that carry naming signal; excludes numbers and generic container words. */
 export function meaningfulFileNameTokens(fileName: string): string[] {
   return tokenizeFileName(fileName).filter(isUsefulToken);
+}
+
+/**
+ * Extensions whose learned corrections need stronger evidence: a single PDF or
+ * image correction must not become a rule for every PDF or image.
+ */
+export const AMBIGUOUS_FEEDBACK_EXTENSIONS = new Set([
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".csv",
+  ".zip",
+  ".7z",
+  ".rar",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".mp4",
+  ".mp3",
+]);
+
+const LOW_INFORMATION_PATTERNS = [
+  /^(?:微信|wechat|qq)?(?:图片|照片|图像|截图|视频|语音|文件|文档)(?:[_\-\s]*(?:19|20)\d{4,8})?$/iu,
+  /^(?:新建|未命名|无标题|扫描|下载|副本|微信|qq)(?:文档|文件|图片|照片|图像|截图|件)?(?:[_\-\s]*(?:19|20)\d{4,8})?$/iu,
+  /^(?:屏幕|手机|电脑)?截图(?:[_\-\s]*(?:19|20)\d{4,8})?$/iu,
+  /^(?:img|dsc|dscn|pxl|image|photo|picture|screenshot|screen[ _-]?shot|untitled|unnamed|document|file|new file)(?:[_\-\s()]*\d+)*$/iu,
+];
+
+/**
+ * True when the filename carries no usable identity: generic containers
+ * (`document (1)`, `IMG_0001`, `微信图片_20240101`) or pure numbers. The router
+ * may propose a semantic targetName for these files when source context
+ * supplies stable evidence.
+ */
+export function isLowInformationFileName(fileName: string): boolean {
+  const stem = fileName.replace(/\.[^./\\]+$/, "").trim();
+  if (!stem) return true;
+  if (LOW_INFORMATION_PATTERNS.some((pattern) => pattern.test(stem))) return true;
+  return meaningfulFileNameTokens(fileName).length === 0;
 }
 
 function escapeRegExp(value: string): string {
@@ -157,8 +215,11 @@ export function categoryFromTargetDir(targetDir: string): string {
   return normalized.startsWith("Workspace/") ? normalized.slice("Workspace/".length) : normalized;
 }
 
-/** True for routing directories that are safe to learn as a positive target. */
-export function isWorkspaceTargetDir(targetDir: string): boolean {
-  const normalized = toPosixPath(targetDir).replace(/^\.\/+/, "");
-  return normalized === "Workspace" || normalized.startsWith("Workspace/");
+/** True for routing directories that are safe to learn or target under `<workspaceDir>/...`. */
+export function isWorkspaceTargetDir(targetDir: string, workspaceDir = "Workspace"): boolean {
+  const normalized = toPosixPath(targetDir).replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const workspace = toPosixPath(workspaceDir).replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const normLower = normalized.toLowerCase();
+  const wsLower = workspace.toLowerCase();
+  return normLower === wsLower || normLower.startsWith(`${wsLower}/`);
 }

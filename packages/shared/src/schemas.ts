@@ -1,8 +1,112 @@
 import { z } from "zod";
 
+import { adapterPreset } from "./adapter-presets.js";
+
 /** File handling strategy. L2 adapters should never default to `move`. */
-export const SourceStrategySchema = z.enum(["move", "copy", "hardlink", "index-only"]);
+export const SourceStrategySchema = z.enum([
+  "move",
+  "copy",
+  "hardlink",
+  "index-only",
+  "lifecycle-archive",
+]);
 export type SourceStrategy = z.infer<typeof SourceStrategySchema>;
+
+/**
+ * Strategies that may reach the filesystem. `lifecycle-archive` is a
+ * source-level policy: the adapter resolves it to copy/hardlink for cold files
+ * and index-only for hot files before a plan is executed.
+ */
+export const ConcreteSourceStrategySchema = z.enum(["move", "copy", "hardlink", "index-only"]);
+export type ConcreteSourceStrategy = z.infer<typeof ConcreteSourceStrategySchema>;
+
+/** How an L2 source is used. Role drives cache-vs-asset routing defaults. */
+export const SourceRoleSchema = z.enum(["asset", "cache", "mixed"]);
+export type SourceRole = z.infer<typeof SourceRoleSchema>;
+
+export const SourceLifecyclePolicySchema = z
+  .object({
+    /** Files at least this old are archived; newer files stay in place. */
+    minAgeDays: z.number().min(0).max(36_500).default(30),
+    archiveStrategy: z.enum(["copy", "hardlink"]).default("copy"),
+  })
+  .strict();
+export type SourceLifecyclePolicy = z.infer<typeof SourceLifecyclePolicySchema>;
+
+/** Thresholds used to observe and govern third-party cache directories. */
+export const CacheGovernanceSchema = z
+  .object({
+    /** Warn when a cache source grows beyond this many megabytes. */
+    bloatWarnThresholdMb: z.number().int().min(1).max(10_000_000).default(2048),
+    /** A cache entry this old is considered cold. */
+    coldCacheDays: z.number().min(0).max(36_500).default(30),
+    /** Quarantined cache files may be restored during this observation window. */
+    softDeleteObservationDays: z.number().min(0).max(3_650).default(7),
+  })
+  .strict();
+export type CacheGovernance = z.infer<typeof CacheGovernanceSchema>;
+
+export const DEFAULT_SOURCE_LIFECYCLE: SourceLifecyclePolicy = {
+  minAgeDays: 30,
+  archiveStrategy: "copy",
+};
+
+export const DEFAULT_CACHE_GOVERNANCE: CacheGovernance = {
+  bloatWarnThresholdMb: 2048,
+  coldCacheDays: 30,
+  softDeleteObservationDays: 7,
+};
+
+export const SourceEntryClassSchema = z.enum(["asset", "cache", "protected"]);
+export type SourceEntryClass = z.infer<typeof SourceEntryClassSchema>;
+
+export const SourceLifecycleStateSchema = z.enum(["hot", "cold", "protected"]);
+export type SourceLifecycleState = z.infer<typeof SourceLifecycleStateSchema>;
+
+/**
+ * Compact lifecycle decision attached to an event/profile. `strategy` is
+ * always concrete: the pipeline never hands `lifecycle-archive` to fs-guard.
+ */
+export const SourceLifecycleSnapshotSchema = z
+  .object({
+    state: SourceLifecycleStateSchema,
+    ageDays: z.number().min(0),
+    strategy: ConcreteSourceStrategySchema,
+    archiveStrategy: z.enum(["copy", "hardlink"]).optional(),
+    minAgeDays: z.number().min(0).optional(),
+    reason: z.string().min(1).max(300).optional(),
+  })
+  .strict();
+export type SourceLifecycleSnapshot = z.infer<typeof SourceLifecycleSnapshotSchema>;
+
+/**
+ * Structured adapter evidence about where a file came from. Path segments and
+ * sidecar metadata are untrusted data: prompts must wrap them in explicit data
+ * boundaries and never treat them as instructions.
+ */
+export const SourceContextSchema = z
+  .object({
+    /** Third-party software name, e.g. "WeChat" or "Feishu". */
+    software: z.string().min(1).max(120).optional(),
+    /** Path relative to the source root, POSIX separators. */
+    relativePath: z.string().min(1).max(1_024).optional(),
+    /** Date inferred from the path or sidecar, formatted YYYY-MM-DD. */
+    inferredDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
+    /** Channel, conversation, project or account segment near the file. */
+    channelOrProject: z.string().min(1).max(160).optional(),
+    /** Redacted, size-bounded sidecar metadata (`.json` / `.meta`). */
+    sidecarMetadata: z.record(z.string(), z.unknown()).optional(),
+    /** Short machine-readable evidence notes, never instructions. */
+    hints: z.array(z.string().min(1).max(200)).max(24).optional(),
+    entryClass: SourceEntryClassSchema.optional(),
+    classificationReason: z.string().min(1).max(240).optional(),
+    lifecycle: SourceLifecycleSnapshotSchema.optional(),
+  })
+  .strict();
+export type SourceContext = z.infer<typeof SourceContextSchema>;
 
 export const RouterModeSchema = z.enum(["mock", "pi"]);
 export type RouterMode = z.infer<typeof RouterModeSchema>;
@@ -45,6 +149,8 @@ export const ExtractionConfigSchema = z
     projectDir: z.string().min(1).default("workers/extractor"),
     timeoutMs: z.number().int().min(500).default(20_000),
     maxPreviewChars: z.number().int().min(0).max(200_000).default(2_000),
+    /** Maximum persistent Python sidecar workers in the shared pool. */
+    concurrency: z.number().int().min(1).max(8).optional(),
   })
   .prefault({});
 
@@ -127,6 +233,117 @@ export const LearningConfigSchema = z
   })
   .prefault({});
 
+/**
+ * Cache subtypes used by the L2 audit. The order is the order used when a
+ * path matches more than one heuristic; the first matching subtype wins.
+ */
+export const CACHE_SUBTYPES = [
+  "temporary",
+  "databases",
+  "update-leftovers",
+  "thumbnails",
+  "avatars",
+  "media-cache",
+  "logs",
+  "documents",
+  "other",
+] as const;
+
+export const CacheSubtypeSchema = z.enum(CACHE_SUBTYPES);
+export type CacheSubtype = z.infer<typeof CacheSubtypeSchema>;
+
+/**
+ * Subtypes that may ever enter a staged cleanup. `disposition` still has to be
+ * `release`; this list is the outer safety gate, so unknown/documents caches
+ * are always report-only.
+ */
+export const DEFAULT_CACHE_STAGING_SUBTYPES: CacheSubtype[] = [
+  "thumbnails",
+  "avatars",
+  "media-cache",
+  "update-leftovers",
+  "logs",
+];
+
+export const DEFAULT_CACHE_PROTECTED_EXTENSIONS = [
+  ".db",
+  ".db-shm",
+  ".db-wal",
+  ".sqlite",
+  ".sqlite3",
+  ".ldb",
+  ".sst",
+  ".ini",
+  ".lock",
+  ".dll",
+  ".sys",
+  ".drv",
+  ".plist",
+  ".reg",
+];
+
+export const DEFAULT_CACHE_PROTECTED_NAME_PATTERNS = [
+  "^(?:config|settings|account|accounts|session|credential|secret|token|cookies?|login data|web data|preferences|local state)(?:[. _-]|$)",
+];
+
+export const DEFAULT_CACHE_PROTECTED_PATH_PATTERNS = [
+  "(?:^|[\\\\/])(?:config|settings|accounts?|credentials?|secrets?)(?:[\\\\/]|$)",
+  "(?:^|[\\\\/])(?:\\.git|\\.svn)(?:[\\\\/]|$)",
+];
+
+export const CacheGovernanceConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    /** Files untouched for this many days may leave the source into _Trash. */
+    coldAfterDays: z.number().int().min(1).max(3650).default(30),
+    /** Files touched within this window are reported as hot and never staged. */
+    hotWindowDays: z.number().int().min(0).max(3650).default(7),
+    /** Observation window before a staged cleanup may be explicitly released. */
+    observationDays: z.number().int().min(0).max(365).default(7),
+    /** Aggregate size at which one subtype is reported as bloated. */
+    bloatThresholdBytes: z.number().int().min(1).default(512 * 1024 * 1024),
+    /** Hard cap for one audit pass, so a runaway cache cannot hang the CLI. */
+    maxScanFiles: z.number().int().min(1).max(2_000_000).default(250_000),
+    /** Default cap for one staged cleanup. */
+    maxStageFiles: z.number().int().min(1).max(100_000).default(5_000),
+    /** Only these subtypes are ever staged; all others stay report-only. */
+    stagingSubtypes: z.array(CacheSubtypeSchema).default([...DEFAULT_CACHE_STAGING_SUBTYPES]),
+    protectedExtensions: z.array(z.string().min(1)).default([...DEFAULT_CACHE_PROTECTED_EXTENSIONS]),
+    protectedNamePatterns: z.array(z.string().min(1)).default([...DEFAULT_CACHE_PROTECTED_NAME_PATTERNS]),
+    protectedPathPatterns: z.array(z.string().min(1)).default([...DEFAULT_CACHE_PROTECTED_PATH_PATTERNS]),
+    /** Relative to the sandbox _Trash directory. */
+    observationDir: z.string().min(1).default("cache-observation"),
+  })
+  .strict()
+  .refine((value) => value.hotWindowDays <= value.coldAfterDays, {
+    message: "cacheGovernance.hotWindowDays must be less than or equal to coldAfterDays",
+    path: ["hotWindowDays"],
+  })
+  .prefault({});
+
+export type CacheGovernanceConfig = z.infer<typeof CacheGovernanceConfigSchema>;
+
+export const CacheObservationStatusSchema = z.enum(["observing", "released", "restored", "failed"]);
+export type CacheObservationStatus = z.infer<typeof CacheObservationStatusSchema>;
+
+/** One staged cache cleanup waiting for its observation window to expire. */
+export const CacheObservationRecordSchema = z.object({
+  txId: z.string().min(1),
+  sourceIds: z.array(z.string().min(1)),
+  observationDir: z.string().min(1),
+  manifestPath: z.string().min(1).optional(),
+  createdAt: z.number().int().min(0),
+  releaseAfter: z.number().int().min(0),
+  status: CacheObservationStatusSchema,
+  fileCount: z.number().int().min(0),
+  totalBytes: z.number().int().min(0),
+  releasedAt: z.number().int().min(0).optional(),
+  restoredAt: z.number().int().min(0).optional(),
+  notes: z.string().optional(),
+});
+
+export type CacheObservationRecord = z.infer<typeof CacheObservationRecordSchema>;
+
 /** Top-level domains the semantic router may grow a second-level directory under. */
 export const DEFAULT_DIRECTORY_TOP_LEVELS = [
   "Documents",
@@ -157,6 +374,8 @@ export const DirectoryGovernanceSchema = z
     requireConfirmationForNewDirs: z.boolean().default(true),
     /** New directories are only allowed under one of these existing top-level domains. */
     topLevelAllowlist: z.array(z.string().min(1)).default([...DEFAULT_DIRECTORY_TOP_LEVELS]),
+    /** Optional custom synonym groups (each group of equivalent terms) treated as near-duplicates. */
+    synonymGroups: z.array(z.array(z.string().min(1).max(80)).min(2).max(20)).max(100).default([]),
   })
   .strict()
   .prefault({});
@@ -172,6 +391,7 @@ export const AgentConfigSchema = z
     extraction: ExtractionConfigSchema,
     router: RouterConfigSchema,
     learning: LearningConfigSchema,
+    cacheGovernance: CacheGovernanceConfigSchema,
   })
   .strict();
 
@@ -183,14 +403,37 @@ export type PiRouterConfig = z.infer<typeof PiRouterConfigSchema>;
 export type LearningConfig = z.infer<typeof LearningConfigSchema>;
 export type DirectoryGovernanceConfig = z.infer<typeof DirectoryGovernanceSchema>;
 
-const SourcePolicyShape = z
+export const SourcePolicyShape = z
   .object({
     id: z.string().min(1),
     kind: z.enum(["l1", "l2"]),
     adapter: z.string().min(1),
     root: z.string().min(1),
-    strategy: SourceStrategySchema.default("copy"),
+    /**
+     * Omitted means "use the adapter preset". A real software adapter may
+     * default to copy, lifecycle-archive or index-only; an unknown declarative
+     * adapter falls back to copy.
+     */
+    strategy: SourceStrategySchema.optional(),
     enabled: z.boolean().default(true),
+    /** Per-source override for the cache bloat threshold. */
+    bloatThresholdBytes: z.number().int().min(0).optional(),
+    /**
+     * asset: user documents; cache: disposable/observable cache; mixed: the
+     * adapter classifies each entry. L1 defaults to asset, L2 to mixed.
+     */
+    role: SourceRoleSchema.optional(),
+    /** Only meaningful with strategy `lifecycle-archive`; filled by defaults. */
+    lifecycle: SourceLifecyclePolicySchema.optional(),
+    cacheGovernance: CacheGovernanceSchema.optional(),
+    /**
+     * What to do when a hardlink cannot be created (typically Windows when
+     * the cache and sandbox are on different drives). `fail` keeps the
+     * operation honest; `copy` degrades to a verified copy.
+     */
+    hardlinkFallback: z.enum(["fail", "copy"]).optional(),
+    /** Explicit display name for prompts; inferred from the adapter otherwise. */
+    software: z.string().min(1).max(120).optional(),
     /**
      * L1 defaults to 0 (top-level files only). Until directory-level
      * transactions exist, recursively moving files out of an extracted folder
@@ -199,13 +442,36 @@ const SourcePolicyShape = z
     maxDepth: z.number().int().min(0).max(32).optional(),
     ignoreExtensions: z.array(z.string().min(1)).default([]),
     ignoreNamePatterns: z.array(z.string()).default([]),
+    /** Optional declarative filters for generic third-party L2 sources. */
+    includeExtensions: z.array(z.string().min(1)).optional(),
+    includeNamePatterns: z.array(z.string().min(1)).optional(),
+    ignoreDirNames: z.array(z.string().min(1)).optional(),
+    ignorePathPatterns: z.array(z.string().min(1)).optional(),
+    minSizeBytes: z.number().int().min(0).optional(),
+    maxSizeBytes: z.number().int().min(0).optional(),
   })
   .strict();
 
-export const SourcePolicySchema = SourcePolicyShape.transform((source) => ({
-  ...source,
-  maxDepth: source.maxDepth ?? (source.kind === "l1" ? 0 : 3),
-}));
+export const SourcePolicySchema = SourcePolicyShape.transform((source) => {
+  const preset = adapterPreset(source.adapter);
+  const strategy: SourceStrategy = source.strategy ?? preset?.defaultStrategy ?? "copy";
+  const role: SourceRole =
+    source.role ?? preset?.defaultRole ?? (source.kind === "l1" ? "asset" : "mixed");
+  const lifecycle =
+    source.lifecycle ?? (strategy === "lifecycle-archive" ? { ...DEFAULT_SOURCE_LIFECYCLE } : undefined);
+  return {
+    ...source,
+    strategy,
+    role,
+    ...(lifecycle ? { lifecycle } : {}),
+    // Keep this optional: a source without an explicit block inherits the
+    // agent-level cacheGovernance thresholds instead of freezing the defaults.
+    ...(source.cacheGovernance ? { cacheGovernance: source.cacheGovernance } : {}),
+    hardlinkFallback: source.hardlinkFallback ?? "fail",
+    maxDepth:
+      source.maxDepth ?? (source.kind === "l1" ? 0 : (preset?.defaultMaxDepth ?? 3)),
+  };
+});
 
 export type SourcePolicy = z.infer<typeof SourcePolicySchema>;
 
@@ -238,6 +504,13 @@ export const RuleMatchSchema = z
      * source; setting it scopes the rule to one L2 cache or download site.
      */
     sourceIds: z.array(z.string().min(1)).optional(),
+    /**
+     * Tier-1.5 content matchers: archive entry names (e.g. `package.json`,
+     * `pyproject.toml`) and a regex over extracted preview text.
+     */
+    archiveEntries: z.array(z.string().min(1)).optional(),
+    contentPattern: z.string().min(1).optional(),
+    excludeContentPatterns: z.array(z.string().min(1)).optional(),
   })
   .strict()
   .refine(
@@ -248,7 +521,9 @@ export const RuleMatchSchema = z
           match.namePattern ||
           match.minSizeBytes !== undefined ||
           match.maxSizeBytes !== undefined ||
-          match.sourceIds?.length,
+          match.sourceIds?.length ||
+          match.archiveEntries?.length ||
+          match.contentPattern,
       ),
     { message: "A rule match needs at least one matcher" },
   );
@@ -257,7 +532,7 @@ export const RuleActionSchema = z
   .object({
     category: z.string().min(1),
     targetDir: z.string().min(1),
-    strategy: SourceStrategySchema.optional(),
+    strategy: ConcreteSourceStrategySchema.optional(),
     /**
      * Deterministic filename template for Tier-1 renames. Supported tokens:
      * {name}/{stem}, {ext}, {date}, {year}, {month}, {day}, {category}.
@@ -274,6 +549,8 @@ export const RuleConfigSchema = z
     id: z.string().min(1),
     description: z.string().optional(),
     enabled: z.boolean().default(true),
+    /** Higher priority rules evaluate earlier; ties keep YAML order. */
+    priority: z.number().int().min(-1_000).max(1_000).optional(),
     match: RuleMatchSchema,
     action: RuleActionSchema,
   })
@@ -294,10 +571,14 @@ export const FileEventSchema = z.object({
   path: z.string().min(1),
   sourceId: z.string().min(1),
   adapterId: z.string().min(1),
+  entryType: z.enum(["file", "directory"]).default("file"),
+  companionPaths: z.array(z.string().min(1)).optional(),
   size: z.number().int().min(0),
   mtimeMs: z.number().min(0),
   detectedAt: z.number().int().min(0),
   stable: z.boolean().default(true),
+  /** Adapter-derived ownership/lifecycle evidence for L2 sources. */
+  sourceContext: SourceContextSchema.optional(),
 });
 
 export type FileEvent = z.infer<typeof FileEventSchema>;
@@ -307,11 +588,15 @@ export const FileProfileSchema = z.object({
   name: z.string().min(1),
   ext: z.string(),
   mime: z.string().min(1),
+  entryType: z.enum(["file", "directory"]).optional(),
+  companionPaths: z.array(z.string().min(1)).optional(),
   size: z.number().int().min(0),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   textPreview: z.string().default(""),
   metadata: z.record(z.string(), z.unknown()).default({}),
   warnings: z.array(z.string()).default([]),
+  /** Adapter-derived ownership/lifecycle evidence, when available. */
+  sourceContext: SourceContextSchema.optional(),
 });
 
 export type FileProfile = z.infer<typeof FileProfileSchema>;
@@ -335,7 +620,7 @@ export const ActionPlanSchema = z.object({
   targetName: z.string().min(1).optional(),
   category: z.string().min(1),
   confidence: z.number().min(0).max(1),
-  strategy: SourceStrategySchema,
+  strategy: ConcreteSourceStrategySchema,
   reasons: z.array(z.string()).default([]),
   ruleId: z.string().min(1).optional(),
   tags: z.array(z.string()).default([]),
@@ -349,11 +634,32 @@ export const ActionPlanSchema = z.object({
    */
   suggestedNewDir: z.string().min(1).optional(),
   router: z.enum(["rule", "mock", "pi", "fallback"]),
+  tier: z.union([z.literal(1), z.literal(1.5), z.literal(2)]).optional(),
+  metrics: z
+    .object({
+      inputTokens: z.number().int().min(0).optional(),
+      outputTokens: z.number().int().min(0).optional(),
+      cacheReadTokens: z.number().int().min(0).optional(),
+      cacheWriteTokens: z.number().int().min(0).optional(),
+      totalTokens: z.number().int().min(0).optional(),
+      costUsd: z.number().min(0).optional(),
+      toolCalls: z.number().int().min(0).optional(),
+      latencyMs: z.number().int().min(0).optional(),
+    })
+    .optional(),
 });
 
 export type ActionPlan = z.infer<typeof ActionPlanSchema>;
 
-export const OperationTypeSchema = z.enum(["move", "copy", "hardlink", "soft-delete", "index"]);
+export const OperationTypeSchema = z.enum([
+  "move",
+  "copy",
+  "hardlink",
+  "soft-delete",
+  "index",
+  "move-dir",
+  "copy-dir",
+]);
 export type OperationType = z.infer<typeof OperationTypeSchema>;
 
 export const OperationStatusSchema = z.enum(["pending", "done", "failed", "undone"]);
@@ -362,7 +668,7 @@ export type OperationStatus = z.infer<typeof OperationStatusSchema>;
 export const OperationRecordSchema = z.object({
   seq: z.number().int().min(0),
   type: OperationTypeSchema,
-  strategy: SourceStrategySchema,
+  strategy: ConcreteSourceStrategySchema,
   status: OperationStatusSchema,
   srcPath: z.string().min(1).optional(),
   dstPath: z.string().min(1).optional(),
@@ -396,12 +702,22 @@ export const TransactionRecordSchema = z.object({
   textPreview: z.string().optional(),
   targetDir: z.string().min(1).optional(),
   suggestedDir: z.string().min(1).optional(),
+  suggestedName: z.string().min(1).optional(),
   review: z.boolean().optional(),
   resolvedAt: z.number().int().min(0).optional(),
   resolution: z.enum(["approved", "moved", "undone"]).optional(),
   resolutionTxId: z.string().min(1).optional(),
   operations: z.array(OperationRecordSchema),
   undoneAt: z.number().int().min(0).optional(),
+  tier: z.union([z.literal(0), z.literal(1), z.literal(1.5), z.literal(2)]).optional(),
+  inputTokens: z.number().int().min(0).optional(),
+  outputTokens: z.number().int().min(0).optional(),
+  cacheReadTokens: z.number().int().min(0).optional(),
+  costUsd: z.number().min(0).optional(),
+  toolCalls: z.number().int().min(0).optional(),
+  latencyMs: z.number().int().min(0).optional(),
+  /** Adapter evidence that produced this transaction (also indexed in files). */
+  sourceContext: SourceContextSchema.optional(),
 });
 
 export type TransactionRecord = z.infer<typeof TransactionRecordSchema>;
@@ -420,6 +736,7 @@ export const FeedbackEventSchema = z.object({
   createdAt: z.number().int().min(0),
   kind: FeedbackKindSchema,
   txId: z.string().min(1).optional(),
+  sourceId: z.string().min(1).optional(),
   fileName: z.string().min(1),
   fileExt: z.string(),
   mime: z.string().min(1),
@@ -448,6 +765,7 @@ export const PreferenceRecordSchema = z.object({
   firstSeenAt: z.number().int().min(0),
   lastSeenAt: z.number().int().min(0),
   proposedAt: z.number().int().min(0).optional(),
+  lastEvaluatedCount: z.number().int().min(0).optional(),
 });
 
 export type PreferenceRecord = z.infer<typeof PreferenceRecordSchema>;

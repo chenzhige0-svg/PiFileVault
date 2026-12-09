@@ -19,6 +19,7 @@ const policy: DirectoryGovernanceConfig = {
     "Career",
     "Personal",
   ],
+  synonymGroups: [],
 };
 
 const existingDirs: DirectorySnapshot[] = [

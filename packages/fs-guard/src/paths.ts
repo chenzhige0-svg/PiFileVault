@@ -108,6 +108,20 @@ export async function uniqueDestinationPath(desiredPath: string): Promise<string
   throw new FsGuardError("DEST_EXISTS", `Could not find a free destination name for ${desiredPath}`);
 }
 
+/**
+ * Collision policy for directories: keep dot-separated names (e.g. `app-v1.0`)
+ * intact instead of inserting ` (1)` before the last dot.
+ */
+export async function uniqueDirectoryDestinationPath(desiredPath: string): Promise<string> {
+  const base = path.resolve(desiredPath);
+  let candidate = base;
+  for (let attempt = 1; attempt <= 10_000; attempt += 1) {
+    if (!(await pathExists(candidate))) return candidate;
+    candidate = `${base} (${attempt})`;
+  }
+  throw new FsGuardError("DEST_EXISTS", `Could not find a free destination directory for ${desiredPath}`);
+}
+
 export interface SandboxInitResult {
   root: string;
   inbox: string;

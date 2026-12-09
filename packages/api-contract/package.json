@@ -1,0 +1,26 @@
+{
+  "name": "@pifv/api-contract",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Strongly-typed HTTP/SSE Zod v4 contracts and OpenAPI 3.1.0 generator for PiFileVault",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@pifv/shared": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,4 +1,7 @@
 export * from "./schemas.js";
+export * from "./adapter-presets.js";
+export * from "./bibliographic.js";
+export * from "./source-context.js";
 export * from "./paths.js";
 export * from "./files.js";
 export * from "./learning.js";
@@ -6,4 +9,5 @@ export * from "./rules.js";
 export * from "./security.js";
 export * from "./skills.js";
 export * from "./async.js";
+export * from "./sidecar-pool.js";
 export * from "./config.js";

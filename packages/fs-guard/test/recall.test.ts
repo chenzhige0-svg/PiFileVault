@@ -125,4 +125,102 @@ describe("correction recall", () => {
       retracted_at: null,
     });
   });
+
+  it("ranks semantic filename token and sourceId matches ahead of unrelated ambiguous extensions", async () => {
+    ledger = await Ledger.open(":memory:", "auto");
+    for (let index = 0; index < 5; index += 1) {
+      ledger.recordFeedback({
+        kind: "manual_move",
+        fileName: `unrelated-${index}.pdf`,
+        fileExt: ".pdf",
+        mime: "application/pdf",
+        predictedDir: "Workspace/Documents/PDF",
+        correctedDir: "Workspace/Documents/Manuals",
+        reason: "unrelated manual",
+      });
+    }
+    ledger.recordFeedback({
+      kind: "manual_move",
+      sourceId: "l2-wechat",
+      fileName: "tencent-invoice-jan.pdf",
+      fileExt: ".pdf",
+      mime: "application/pdf",
+      predictedDir: "Workspace/Documents/PDF",
+      correctedDir: "Workspace/Finance",
+      reason: "wechat taxi receipt",
+    });
+
+    const recalled = ledger.recallFeedback(
+      {
+        name: "tencent-invoice-feb.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        sourceId: "l2-wechat",
+      },
+      3,
+    );
+    expect(recalled[0]?.fileName).toBe("tencent-invoice-jan.pdf");
+    expect(recalled[0]?.correctedDir).toBe("Workspace/Finance");
+  });
+
+  it("searches files across category, tags, summary and originalName using FTS5 and LIKE", async () => {
+    ledger = await Ledger.open(":memory:", "auto");
+    ledger.recordFile({
+      path: "D:\\PiFileVault\\Workspace\\Finance\\2026-invoice.pdf",
+      sha256: "a".repeat(64),
+      size: 1200,
+      mime: "application/pdf",
+      ext: ".pdf",
+      category: "Finance/Invoices",
+      tags: ["tax", "acme-corp"],
+      summary: "Quarterly cloud billing receipt from ACME",
+      originalName: "未命名账单.pdf",
+    });
+
+    expect(ledger.searchFiles({ query: "ACME" })).toHaveLength(1);
+    expect(ledger.searchFiles({ query: "未命名账单" })).toHaveLength(1);
+    expect(ledger.searchFiles({ category: "Invoices" })).toHaveLength(1);
+    expect(ledger.searchArchivedRecords({ query: "billing" })).toHaveLength(1);
+  });
+
+  it("stores source context and supports sourceId plus cross-source text search", async () => {
+    ledger = await Ledger.open(":memory:", "auto");
+    ledger.recordFile({
+      path: "D:\\PiFileVault\\Workspace\\Finance\\taxi-receipt.pdf",
+      sourcePath: "D:\\WeChat\\FileStorage\\2026-01\\ProjectA\\taxi-receipt.pdf",
+      sourceId: "l2-wechat",
+      sha256: "b".repeat(64),
+      size: 100,
+      mime: "application/pdf",
+      ext: ".pdf",
+      category: "Finance",
+      originalName: "微信图片_20260101.pdf",
+      sourceContext: {
+        software: "WeChat",
+        channelOrProject: "ProjectA",
+        inferredDate: "2026-01-01",
+        entryClass: "cache",
+      },
+    });
+    ledger.recordFile({
+      path: "D:\\PiFileVault\\Workspace\\Documents\\Text\\notes.txt",
+      sourcePath: "D:\\PiFileVault\\_Inbox_Test\\notes.txt",
+      sourceId: "l1-inbox",
+      sha256: "c".repeat(64),
+      size: 42,
+      mime: "text/plain",
+      ext: ".txt",
+    });
+
+    expect(ledger.searchFiles({ query: "ProjectA" })).toHaveLength(1);
+    expect(ledger.searchFiles({ query: "微信图片" })).toHaveLength(1);
+    expect(ledger.searchFiles({ sourceId: "l2-wechat" })).toHaveLength(1);
+    expect(ledger.searchFiles({ sourceId: "l1-inbox" })).toHaveLength(1);
+    expect(ledger.searchFiles({ sourceId: "missing" })).toHaveLength(0);
+    expect(ledger.searchFiles({ query: "taxi-receipt" })[0]?.sourceContext).toMatchObject({
+      software: "WeChat",
+      channelOrProject: "ProjectA",
+    });
+    expect(ledger.searchArchivedRecords({ query: "WeChat" })[0]?.sourcePath).toContain("WeChat");
+  });
 });

@@ -95,4 +95,102 @@ describe("MockRouter metadata evidence", () => {
     });
     expect(plan.targetDir).toBe("Workspace/Documents/PDF");
   });
+
+  it("uses source context sidecars as offline classification evidence", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "微信图片_20260101.jpg",
+        ext: ".jpg",
+        mime: "image/jpeg",
+        sourceContext: {
+          software: "WeChat",
+          channelOrProject: "ProjectA",
+          inferredDate: "2026-01-01",
+          entryClass: "cache",
+          sidecarMetadata: { title: "Taxi receipt ACME", token: "[redacted]" },
+        },
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Finance");
+    expect(plan.targetName).toBe("Taxi_receipt_ACME.jpg");
+    expect(plan.reasons.join(" ")).toContain("source context");
+  });
+
+  it("builds a stable targetName for low-information names from channel and date", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "IMG_0001.jpg",
+        ext: ".jpg",
+        mime: "image/jpeg",
+        sourceContext: {
+          software: "WeChat",
+          channelOrProject: "ProjectA",
+          inferredDate: "2026-01-15",
+          entryClass: "asset",
+        },
+      }),
+    );
+    expect(plan.targetDir).toBe("Workspace/Media/Images");
+    expect(plan.targetName).toBe("ProjectA_2026-01-15.jpg");
+  });
+
+  it("keeps a meaningful filename even when source context is present", async () => {
+    const plan = await new MockRouter().classify(
+      input({
+        name: "quarterly-budget.xlsx",
+        ext: ".xlsx",
+        mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        sourceContext: {
+          software: "Feishu",
+          channelOrProject: "ProjectA",
+          inferredDate: "2026-01-15",
+        },
+      }),
+    );
+    expect(plan.targetName).toBeUndefined();
+  });
+
+  it("reuses matching existing second-level directories from input.existingDirs", async () => {
+    const plan = await new MockRouter().classify({
+      ...input({
+        name: "acme-q4-invoice.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        textPreview: "ACME billing invoice amount due 1200 USD",
+      }),
+      existingDirs: [
+        { path: "Workspace", fileCount: 0, sampleFiles: [] },
+        { path: "Workspace/Finance", fileCount: 0, sampleFiles: [] },
+        { path: "Workspace/Finance/Invoices", fileCount: 3, sampleFiles: ["acme-q3-invoice.pdf"] },
+      ],
+    });
+    expect(plan.targetDir).toBe("Workspace/Finance/Invoices");
+    expect(plan.confidence).toBeGreaterThanOrEqual(0.85);
+  });
+
+  it("matches feedback on extracted textPreview content for generic filenames", async () => {
+    const plan = await new MockRouter().classify({
+      ...input({
+        name: "未命名.pdf",
+        ext: ".pdf",
+        mime: "application/pdf",
+        textPreview: "Tenant and landlord rental contract agreement term 24 months",
+      }),
+      feedback: [
+        {
+          createdAt: 1,
+          kind: "manual_move",
+          fileName: "未命名_2.pdf",
+          fileExt: ".pdf",
+          mime: "application/pdf",
+          correctedDir: "Workspace/Documents/Contracts",
+          category: "Documents/Contracts",
+          summary: "Lease contract agreement",
+          tags: ["contract"],
+          reason: "rental contracts belong under Contracts",
+        },
+      ],
+    });
+    expect(plan.targetDir).toBe("Workspace/Documents/Contracts");
+  });
 });

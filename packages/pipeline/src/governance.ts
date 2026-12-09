@@ -129,6 +129,82 @@ const TOKEN_ALIASES: Record<string, string> = {
   presentation: "presentation",
   presentations: "presentation",
   演示: "presentation",
+  contract: "contract",
+  contracts: "contract",
+  agreement: "contract",
+  agreements: "contract",
+  nda: "contract",
+  合同: "contract",
+  协议: "contract",
+  book: "book",
+  books: "book",
+  ebook: "book",
+  ebooks: "book",
+  书籍: "book",
+  电子书: "book",
+  图书: "book",
+  note: "note",
+  notes: "note",
+  memo: "note",
+  memos: "note",
+  minutes: "note",
+  笔记: "note",
+  备忘: "note",
+  纪要: "note",
+  screenshot: "screenshot",
+  screenshots: "screenshot",
+  capture: "screenshot",
+  captures: "screenshot",
+  screencap: "screenshot",
+  截图: "screenshot",
+  截屏: "screenshot",
+  tax: "tax",
+  taxes: "tax",
+  taxation: "tax",
+  税务: "tax",
+  税单: "tax",
+  report: "report",
+  reports: "report",
+  summary: "report",
+  报告: "report",
+  汇报: "report",
+  总结: "report",
+  meeting: "meeting",
+  meetings: "meeting",
+  会议: "meeting",
+  course: "course",
+  courses: "course",
+  lecture: "course",
+  lectures: "course",
+  tutorial: "course",
+  tutorials: "course",
+  课程: "course",
+  课件: "course",
+  教程: "course",
+  template: "template",
+  templates: "template",
+  模板: "template",
+  project: "project",
+  projects: "project",
+  项目: "project",
+  backup: "backup",
+  backups: "backup",
+  备份: "backup",
+  certificate: "certificate",
+  certificates: "certificate",
+  credential: "certificate",
+  credentials: "certificate",
+  证书: "certificate",
+  凭证: "certificate",
+  medical: "medical",
+  health: "medical",
+  病历: "medical",
+  体检: "medical",
+  医疗: "medical",
+  web: "web",
+  webpage: "web",
+  webpages: "web",
+  网页: "web",
 };
 
 /**
@@ -222,19 +298,44 @@ export function isInsideWorkspaceDir(targetDir: string, workspaceDir: string): b
 }
 
 /** Canonical word tokens used to detect "same meaning, different spelling". */
-export function directoryNameTokens(name: string): string[] {
+export function directoryNameTokens(
+  name: string,
+  extraAliases?: Readonly<Record<string, string>>,
+): string[] {
   const normalized = name.normalize("NFKC").trim();
-  const whole = TOKEN_ALIASES[normalized.toLowerCase()];
+  const wholeLower = normalized.toLowerCase();
+  const whole = extraAliases?.[wholeLower] ?? TOKEN_ALIASES[wholeLower];
   if (whole) return [whole];
 
   return rawTokens(normalized)
-    .map((token) => TOKEN_ALIASES[token] ?? token)
+    .map((token) => extraAliases?.[token] ?? TOKEN_ALIASES[token] ?? token)
     .map(singularize)
     .filter(Boolean);
 }
 
-export function directoryNameKey(name: string): string {
-  return directoryNameTokens(name).join("");
+export function directoryNameKey(
+  name: string,
+  extraAliases?: Readonly<Record<string, string>>,
+): string {
+  return directoryNameTokens(name, extraAliases).join("");
+}
+
+function buildExtraAliases(groups?: readonly (readonly string[])[]): Record<string, string> | undefined {
+  if (!groups || groups.length === 0) return undefined;
+  const aliases: Record<string, string> = {};
+  groups.forEach((group, idx) => {
+    const first = group[0]?.normalize("NFKC").trim().toLowerCase();
+    if (!first) return;
+    const canonical = TOKEN_ALIASES[first] ?? singularize(first) ?? `group${idx}`;
+    for (const term of group) {
+      const normalized = term.normalize("NFKC").trim().toLowerCase();
+      if (!normalized) continue;
+      aliases[normalized] = canonical;
+      const singular = singularize(normalized);
+      if (singular) aliases[singular] = canonical;
+    }
+  });
+  return Object.keys(aliases).length > 0 ? aliases : undefined;
 }
 
 /**
@@ -242,15 +343,20 @@ export function directoryNameKey(name: string): string {
  * variants, singular/plural, separators, common abbreviations, or a name plus
  * a generic qualifier ("AI" vs "AI资料").
  */
-export function areDirectoryNamesEquivalent(left: string, right: string): boolean {
-  const leftTokens = new Set(directoryNameTokens(left));
-  const rightTokens = new Set(directoryNameTokens(right));
+export function areDirectoryNamesEquivalent(
+  left: string,
+  right: string,
+  extraSynonymGroups?: readonly (readonly string[])[],
+): boolean {
+  const extraAliases = buildExtraAliases(extraSynonymGroups);
+  const leftTokens = new Set(directoryNameTokens(left, extraAliases));
+  const rightTokens = new Set(directoryNameTokens(right, extraAliases));
   if (leftTokens.size === 0 || rightTokens.size === 0) return false;
 
   if (leftTokens.size === rightTokens.size && [...leftTokens].every((token) => rightTokens.has(token))) {
     return true;
   }
-  if (directoryNameKey(left) === directoryNameKey(right)) return true;
+  if (directoryNameKey(left, extraAliases) === directoryNameKey(right, extraAliases)) return true;
 
   const [small, large] =
     leftTokens.size <= rightTokens.size ? [leftTokens, rightTokens] : [rightTokens, leftTokens];
@@ -382,7 +488,7 @@ export function evaluateDirectoryTarget(input: DirectoryGovernanceInput): Direct
       if (slash <= 0) continue;
       if (siblingPath.slice(0, slash).toLowerCase() !== parentKey) continue;
       const siblingName = siblingPath.slice(slash + 1);
-      if (areDirectoryNamesEquivalent(newName, siblingName)) {
+      if (areDirectoryNamesEquivalent(newName, siblingName, input.policy.synonymGroups)) {
         addStructural(`New directory "${newName}" is a near-duplicate of existing "${siblingPath}"`);
       }
     }

@@ -50,11 +50,13 @@ the project re-export are not loaded twice in one process.
 
 | Tool | Effect |
 |---|---|
-| `query_index` | Read-only search of the SQLite ledger by path substring / extension. |
+| `query_index` | Read-only cross-source search of the SQLite ledger by path, original name, category, tags, summary (FTS5), extension, or an explicit source-id filter. Returns the source of each hit plus per-source index counts. |
 | `plan_batch` | Dry-runs up to 10 files through Tier 0/1/2 and stages an immutable plan. Nothing changes. |
 | `apply_plan` | Asks for interactive confirmation, then applies exactly the staged plan through fs-guard. |
 | `preview_plan` | Deprecated single-file alias for `plan_batch`; dry-run only. |
-| `undo_tx` | Restores a move, trashes a copy through fs-guard, updates the ledger. Accepts a `reason` that is stored with the correction. |
+| `undo_tx` | Restores a move, trashes a copy through fs-guard, updates the ledger. Accepts a `reason` that is stored with the correction. Also closes a staged cache observation as `restored`. |
+| `audit_caches` | Read-only L2 audit grouped by software/subtype with size, count, hot/warm/cold split and bloat thresholds. Returns a reversible cleanup manifest; nothing is moved. |
+| `stage_cache_cleanup` | Reviews the manifest, asks `ctx.ui.confirm`, then moves cold safe candidates into `_Trash/cache-observation/<txId>/`. Never permanently deletes. |
 | `propose_rule` | Appends to `config/rules.proposed.yaml` with extension, MIME, name, source, size, strategy or rename-template matchers. Never edits active `rules.yaml`. |
 | `analyze_patterns` | Mines repeated corrections and Tier-2 decisions; optionally writes safe candidates to `rules.proposed.yaml`. |
 | `test_rule_proposal` | Replays active + proposed rules against historical ledger decisions; reports new hits, redundant matches and conflicts. |
@@ -98,6 +100,31 @@ features in `feedback_events` (visible through the `corrections` view).
 5. `FilePipeline` checks the mtime/size of `rules.yaml` and `taxonomy.md` before
    each file. A promoted rule applies immediately in a running `pifv watch`;
    an invalid half-written YAML keeps the last known-good configuration.
+
+## L2 cache governance
+
+`audit_caches` is the read-only half of the workflow. It scans enabled L2
+sources (or an explicitly named disabled fixture source), aggregates by
+`software` and cache subtype, and marks each file as `release`, `keep`,
+`protected`, `locked`, `temporary`, `symlink` or `unreadable`. Databases,
+configuration files, active downloads, hot/warm files and companion metadata
+(`.json`/`.xml`/`.meta`) are always kept together with their asset.
+
+`stage_cache_cleanup` shows the candidate count and byte total in
+`ctx.ui.confirm`, then stages the observation through
+`_Trash/cache-observation/<txId>/`. The observation deadline and manifest are
+recorded in the ledger and in `manifest.json`. During the window, `undo_tx`
+restores the exact original paths. Permanent release is intentionally CLI-only:
+`pifv cache release <txId> --confirm` after the deadline. There is no timer that
+deletes anything on its own.
+
+For a zero-risk rehearsal:
+
+```powershell
+pnpm cli l2 init-fixtures
+pnpm cli cache audit --source l2-wechat-demo --include-entries
+pnpm cli cache stage --source l2-wechat-demo --dry-run
+```
 
 ## Skills
 
@@ -156,6 +183,9 @@ the runtimes cleanly.
 
 - `apply_plan` never hard-deletes. Undo of a copy moves the copy into
   `_Trash/<txId>/`.
+- `stage_cache_cleanup` never hard-deletes. It moves cold cache files into
+  `_Trash/cache-observation/<txId>/`; `undo_tx` restores them. Release is a
+  separate explicit CLI command after the observation deadline.
 - `propose_rule` writes only a proposal file. Merging is a human decision.
 - The guard is a policy layer over a cooperative agent, not a container. Do not
   load untrusted extensions into the same pi process.

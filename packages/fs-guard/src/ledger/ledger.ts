@@ -2,17 +2,22 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import type {
+  CacheObservationRecord,
+  CacheObservationStatus,
   FeedbackEvent,
   FeedbackKind,
   OperationRecord,
   OperationStatus,
   PreferenceRecord,
-  SourceStrategy,
+  SourceContext,
   TransactionRecord,
   TransactionStatus,
 } from "@pifv/shared";
 import {
+  AMBIGUOUS_FEEDBACK_EXTENSIONS,
+  SourceContextSchema,
   feedbackSignature,
+  isLowInformationFileName,
   isWorkspaceTargetDir,
   meaningfulFileNameTokens,
   mimeTypeOf,
@@ -36,6 +41,12 @@ export interface FileIndexRow {
   firstSeenAt: number;
   lastSeenAt: number;
   lastTxId?: string;
+  /** Source that produced the file, joined from its last transaction. */
+  sourceId?: string;
+  /** Original source path, preserved even after copy/hardlink. */
+  sourcePath?: string;
+  /** Adapter-derived ownership/lifecycle evidence. */
+  sourceContext?: SourceContext;
 }
 
 interface FileRow {
@@ -52,6 +63,24 @@ interface FileRow {
   first_seen_at: number;
   last_seen_at: number;
   last_tx_id: string | null;
+  source_id: string | null;
+  source_path: string | null;
+  source_context: string | null;
+}
+
+interface CacheObservationRow {
+  tx_id: string;
+  source_ids: string;
+  observation_dir: string;
+  manifest_path: string | null;
+  created_at: number;
+  release_after: number;
+  status: CacheObservationStatus;
+  file_count: number;
+  total_bytes: number;
+  released_at: number | null;
+  restored_at: number | null;
+  notes: string | null;
 }
 
 interface TransactionRow {
@@ -71,20 +100,29 @@ interface TransactionRow {
   mime: string | null;
   router: TransactionRecord["router"] | null;
   text_preview: string | null;
+  source_context: string | null;
   target_dir: string | null;
   suggested_dir: string | null;
+  suggested_name: string | null;
   review: number;
   resolved_at: number | null;
   resolution: TransactionRecord["resolution"] | null;
   resolution_tx_id: string | null;
   undone_at: number | null;
+  tier: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cost_usd: number | null;
+  tool_calls: number | null;
+  latency_ms: number | null;
 }
 
 interface OperationRow {
   tx_id: string;
   seq: number;
   op_type: OperationRecord["type"];
-  strategy: SourceStrategy;
+  strategy: OperationRecord["strategy"];
   status: OperationStatus;
   src_path: string | null;
   dst_path: string | null;
@@ -99,6 +137,7 @@ interface FeedbackRow {
   created_at: number;
   kind: FeedbackKind;
   tx_id: string | null;
+  source_id: string | null;
   file_name: string;
   file_ext: string;
   mime: string;
@@ -125,6 +164,7 @@ interface PreferenceRow {
   first_seen_at: number;
   last_seen_at: number;
   proposed_at: number | null;
+  last_evaluated_count: number | null;
 }
 
 interface DecisionRow {
@@ -139,6 +179,13 @@ interface DecisionRow {
   rule_id: string | null;
   file_ext: string | null;
   file_size: number | null;
+  text_preview: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cost_usd: number | null;
+  tool_calls: number | null;
+  latency_ms: number | null;
 }
 
 /** One historical routing decision, used by pattern mining and rule replay. */
@@ -154,12 +201,119 @@ export interface DecisionSample {
   category?: string;
   router?: TransactionRecord["router"];
   ruleId?: string;
+  textPreview?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  costUsd?: number;
+  toolCalls?: number;
+  latencyMs?: number;
+}
+
+export interface UndoCounterExample {
+  fileName: string;
+  fileExt: string;
+  mime: string;
+  predictedDir: string;
+  reason?: string;
+  createdAt: number;
+}
+
+export interface ObservabilityStats {
+  tierCounts: {
+    tier0: number;
+    tier1: number;
+    tier1_5: number;
+    tier2: number;
+  };
+  tier1InterceptionRate: number;
+  totalTokens: {
+    input: number;
+    output: number;
+    cacheRead: number;
+  };
+  totalCostUsd: number;
+  totalToolCalls: number;
+  avgLatencyMs: number;
+  topCostBuckets: Array<{
+    fileExt: string;
+    targetDir: string;
+    count: number;
+    totalTokens: number;
+    costUsd: number;
+    toolCalls: number;
+    avgLatencyMs: number;
+  }>;
 }
 
 export interface FileSearchOptions {
   query?: string;
   extension?: string;
+  category?: string;
+  /** Filter indexed paths matching a folder prefix (absolute or relative). */
+  dirPrefix?: string;
+  /** Restrict results to files last handled by one of these source ids. */
+  sourceIds?: string[];
+  /** Convenience filter for a single source id (case-sensitive). */
+  sourceId?: string;
   limit?: number;
+}
+
+export interface PagedResult<T> {
+  items: T[];
+  total: number;
+}
+
+export interface PagedFileSearchOptions extends FileSearchOptions {
+  offset?: number;
+}
+
+export interface PagedTransactionListOptions {
+  status?: TransactionStatus;
+  review?: boolean;
+  sourceId?: string;
+  router?: TransactionRecord["router"];
+  query?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface PagedFeedbackListOptions {
+  kind?: FeedbackKind;
+  limit?: number;
+  offset?: number;
+}
+
+export interface PagedPreferencesListOptions {
+  limit?: number;
+  offset?: number;
+}
+
+export interface PagedTaskListOptions {
+  status?: "pending" | "done" | "failed";
+  limit?: number;
+  offset?: number;
+}
+
+export interface FileSourceSummary {
+  sourceId?: string;
+  files: number;
+  bytes: number;
+}
+
+export interface LedgerArchiveSearchResult {
+  path: string;
+  originalName?: string;
+  ext: string;
+  mime: string;
+  category?: string;
+  tags: string[];
+  summary?: string;
+  targetDir?: string;
+  sourceId?: string;
+  sourcePath?: string;
+  sourceContext?: SourceContext;
+  lastSeenAt: number;
 }
 
 export interface FileMetadata {
@@ -167,6 +321,9 @@ export interface FileMetadata {
   tags?: string[];
   summary?: string;
   originalName?: string;
+  sourceId?: string;
+  sourcePath?: string;
+  sourceContext?: SourceContext;
 }
 
 export interface LedgerStats {
@@ -185,9 +342,22 @@ export interface QueueStats {
   failed: number;
 }
 
+export interface TaskQueueEntry {
+  id: number;
+  path: string;
+  sourceId: string;
+  status: "pending" | "done" | "failed";
+  attempts: number;
+  lastError?: string;
+  nextRetryAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface FeedbackInput {
   kind: FeedbackKind;
   txId?: string;
+  sourceId?: string;
   fileName: string;
   fileExt?: string;
   mime?: string;
@@ -224,6 +394,9 @@ CREATE TABLE IF NOT EXISTS files (
   first_seen_at INTEGER NOT NULL,
   last_seen_at INTEGER NOT NULL,
   last_tx_id TEXT,
+  source_id TEXT,
+  source_path TEXT,
+  source_context TEXT,
   UNIQUE(sha256, size)
 );
 CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
@@ -246,13 +419,22 @@ CREATE TABLE IF NOT EXISTS transactions (
   mime TEXT,
   router TEXT,
   text_preview TEXT,
+  source_context TEXT,
   target_dir TEXT,
   suggested_dir TEXT,
+  suggested_name TEXT,
   review INTEGER NOT NULL DEFAULT 0,
   resolved_at INTEGER,
   resolution TEXT,
   resolution_tx_id TEXT,
-  undone_at INTEGER
+  undone_at INTEGER,
+  tier REAL,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cost_usd REAL,
+  tool_calls INTEGER,
+  latency_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS operations_log (
@@ -279,6 +461,7 @@ CREATE TABLE IF NOT EXISTS task_queue (
   status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
+  next_retry_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   UNIQUE(path, source_id)
@@ -290,6 +473,7 @@ CREATE TABLE IF NOT EXISTS feedback_events (
   created_at INTEGER NOT NULL,
   kind TEXT NOT NULL,
   tx_id TEXT,
+  source_id TEXT,
   file_name TEXT NOT NULL,
   file_ext TEXT NOT NULL,
   mime TEXT NOT NULL,
@@ -319,17 +503,51 @@ CREATE TABLE IF NOT EXISTS preferences (
   sample_count INTEGER NOT NULL DEFAULT 1,
   first_seen_at INTEGER NOT NULL,
   last_seen_at INTEGER NOT NULL,
-  proposed_at INTEGER
+  proposed_at INTEGER,
+  last_evaluated_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_preferences_promotable ON preferences(proposed_at, sample_count);
+
+CREATE TABLE IF NOT EXISTS cache_observations (
+  tx_id TEXT PRIMARY KEY,
+  source_ids TEXT NOT NULL,
+  observation_dir TEXT NOT NULL,
+  manifest_path TEXT,
+  created_at INTEGER NOT NULL,
+  release_after INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'observing',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  released_at INTEGER,
+  restored_at INTEGER,
+  notes TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cache_observations_status
+  ON cache_observations(status, release_after);
 `;
 
 export type LedgerDriverOption = "auto" | "better-sqlite3" | "node-sqlite";
+
+function escapeSqlLike(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
+
+function buildFtsQuery(raw: string): string | undefined {
+  const tokens = raw
+    .trim()
+    .split(/[^\p{L}\p{N}_-]+/u)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0)
+    .slice(0, 10);
+  if (tokens.length === 0) return undefined;
+  return tokens.map((token) => `"${token.replace(/"/g, '""')}"*`).join(" AND ");
+}
 
 export class Ledger {
   readonly connection: OpenedDatabase["connection"];
   readonly driver: SqliteDriverName;
   private inTransaction = false;
+  private fts5Enabled = false;
 
   private constructor(opened: OpenedDatabase) {
     this.connection = opened.connection;
@@ -355,6 +573,45 @@ export class Ledger {
     this.connection.exec(SCHEMA);
     this.migrateColumns();
     this.createCorrectionsView();
+    this.setupFilesFts();
+  }
+
+  private setupFilesFts(): void {
+    try {
+      const existing = this.connection.prepare("PRAGMA table_info(files_fts)").all() as Array<{ name?: string }>;
+      if (existing.length > 0 && !existing.some((row) => row.name === "source_context")) {
+        // The FTS table is derived data; rebuilding it is cheaper and safer
+        // than pretending an old schema can match the new columns.
+        this.connection.exec("DROP TABLE files_fts");
+      }
+      this.connection.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+          file_id UNINDEXED,
+          path,
+          original_name,
+          category,
+          tags,
+          summary,
+          source_context,
+          tokenize='unicode61'
+        );
+      `);
+      this.connection.exec(`
+        INSERT INTO files_fts (file_id, path, original_name, category, tags, summary, source_context)
+        SELECT f.id,
+               COALESCE(f.path, ''),
+               COALESCE(f.original_name, ''),
+               COALESCE(f.category, ''),
+               COALESCE(f.tags, ''),
+               COALESCE(f.summary, ''),
+               COALESCE(f.source_context, '')
+        FROM files f
+        WHERE NOT EXISTS (SELECT 1 FROM files_fts WHERE file_id = f.id);
+      `);
+      this.fts5Enabled = true;
+    } catch {
+      this.fts5Enabled = false;
+    }
   }
 
   /**
@@ -372,6 +629,7 @@ export class Ledger {
         created_at,
         kind,
         tx_id,
+        source_id,
         file_name,
         file_ext,
         mime,
@@ -400,8 +658,12 @@ export class Ledger {
       ["tags", "TEXT"],
       ["summary", "TEXT"],
       ["original_name", "TEXT"],
+      ["source_id", "TEXT"],
+      ["source_path", "TEXT"],
+      ["source_context", "TEXT"],
     ];
     for (const [column, ddl] of fileColumns) this.ensureColumn("files", column, ddl);
+    this.connection.exec("CREATE INDEX IF NOT EXISTS idx_files_source ON files(source_id)");
 
     const transactionColumns: Array<[string, string]> = [
       ["category", "TEXT"],
@@ -411,16 +673,31 @@ export class Ledger {
       ["mime", "TEXT"],
       ["router", "TEXT"],
       ["text_preview", "TEXT"],
+      ["source_context", "TEXT"],
       ["target_dir", "TEXT"],
       ["suggested_dir", "TEXT"],
+      ["suggested_name", "TEXT"],
       ["review", "INTEGER NOT NULL DEFAULT 0"],
       ["resolved_at", "INTEGER"],
       ["resolution", "TEXT"],
       ["resolution_tx_id", "TEXT"],
+      ["tier", "REAL"],
+      ["input_tokens", "INTEGER"],
+      ["output_tokens", "INTEGER"],
+      ["cache_read_tokens", "INTEGER"],
+      ["cost_usd", "REAL"],
+      ["tool_calls", "INTEGER"],
+      ["latency_ms", "INTEGER"],
     ];
     for (const [column, ddl] of transactionColumns) this.ensureColumn("transactions", column, ddl);
 
     this.ensureColumn("feedback_events", "retracted_at", "INTEGER");
+    this.ensureColumn("feedback_events", "source_id", "TEXT");
+    this.ensureColumn("preferences", "last_evaluated_count", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("task_queue", "next_retry_at", "INTEGER");
+    this.connection.exec(
+      "CREATE INDEX IF NOT EXISTS idx_task_queue_retry ON task_queue(status, next_retry_at)",
+    );
 
     this.connection.exec("UPDATE transactions SET review = 1 WHERE category = 'Review' AND review = 0");
     this.connection.exec(
@@ -468,37 +745,81 @@ export class Ledger {
     } & FileMetadata,
   ): void {
     const now = Date.now();
-    this.connection
-      .prepare(
-        `INSERT INTO files
-           (path, sha256, size, mime, ext, category, tags, summary, original_name,
-            first_seen_at, last_seen_at, last_tx_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(sha256, size) DO UPDATE SET
-           path = excluded.path,
-           mime = excluded.mime,
-           ext = excluded.ext,
-           last_seen_at = excluded.last_seen_at,
-           last_tx_id = excluded.last_tx_id,
-           category = COALESCE(excluded.category, files.category),
-           tags = COALESCE(excluded.tags, files.tags),
-           summary = COALESCE(excluded.summary, files.summary),
-           original_name = COALESCE(excluded.original_name, files.original_name)`,
-      )
-      .run(
-        input.path,
-        input.sha256,
-        input.size,
-        input.mime,
-        input.ext,
-        input.category ?? null,
-        serializeTags(input.tags),
-        input.summary ?? null,
-        input.originalName ?? null,
-        now,
-        now,
-        input.txId ?? null,
-      );
+    this.transaction(() => {
+      this.connection
+        .prepare(
+          `INSERT INTO files
+             (path, sha256, size, mime, ext, category, tags, summary, original_name,
+              source_id, source_path, source_context,
+              first_seen_at, last_seen_at, last_tx_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(sha256, size) DO UPDATE SET
+             path = excluded.path,
+             mime = excluded.mime,
+             ext = excluded.ext,
+             last_seen_at = excluded.last_seen_at,
+             last_tx_id = excluded.last_tx_id,
+             category = COALESCE(excluded.category, files.category),
+             tags = COALESCE(excluded.tags, files.tags),
+             summary = COALESCE(excluded.summary, files.summary),
+             original_name = COALESCE(excluded.original_name, files.original_name),
+             source_id = COALESCE(excluded.source_id, files.source_id),
+             source_path = COALESCE(excluded.source_path, files.source_path),
+             source_context = COALESCE(excluded.source_context, files.source_context)`,
+        )
+        .run(
+          input.path,
+          input.sha256,
+          input.size,
+          input.mime,
+          input.ext,
+          input.category ?? null,
+          serializeTags(input.tags),
+          input.summary ?? null,
+          input.originalName ?? null,
+          input.sourceId ?? null,
+          input.sourcePath ?? null,
+          serializeSourceContext(input.sourceContext),
+          now,
+          now,
+          input.txId ?? null,
+        );
+
+      if (this.fts5Enabled) {
+        const stored = this.connection
+          .prepare(
+            "SELECT id, path, original_name, category, tags, summary, source_context FROM files WHERE sha256 = ? AND size = ?",
+          )
+          .get(input.sha256, input.size) as
+          | {
+              id: number;
+              path: string;
+              original_name: string | null;
+              category: string | null;
+              tags: string | null;
+              summary: string | null;
+              source_context: string | null;
+            }
+          | undefined;
+        if (stored) {
+          this.connection.prepare("DELETE FROM files_fts WHERE file_id = ?").run(stored.id);
+          this.connection
+            .prepare(
+              `INSERT INTO files_fts (file_id, path, original_name, category, tags, summary, source_context)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              stored.id,
+              stored.path,
+              stored.original_name ?? "",
+              stored.category ?? "",
+              stored.tags ?? "",
+              stored.summary ?? "",
+              stored.source_context ?? "",
+            );
+        }
+      }
+    });
   }
 
   findByHash(sha256: string, size: number): FileIndexRow | undefined {
@@ -513,9 +834,29 @@ export class Ledger {
     return row ? mapFileRow(row) : undefined;
   }
 
+  getFileById(id: number): FileIndexRow | undefined {
+    const row = this.connection
+      .prepare(
+        `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
+                f.summary, f.original_name, f.first_seen_at, f.last_seen_at, f.last_tx_id,
+                f.source_path, f.source_context,
+                COALESCE(f.source_id, t.source_id) AS source_id
+           FROM files f
+           LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
+          WHERE f.id = ?`,
+      )
+      .get(id) as FileRow | undefined;
+    return row ? mapFileRow(row) : undefined;
+  }
+
   /** Drops a stale dedupe row whose path no longer exists on disk. */
   removeFileById(id: number): void {
-    this.connection.prepare("DELETE FROM files WHERE id = ?").run(id);
+    this.transaction(() => {
+      if (this.fts5Enabled) {
+        this.connection.prepare("DELETE FROM files_fts WHERE file_id = ?").run(id);
+      }
+      this.connection.prepare("DELETE FROM files WHERE id = ?").run(id);
+    });
   }
 
   /**
@@ -524,29 +865,326 @@ export class Ledger {
    * transaction may have reused the same destination).
    */
   removeFilesForTransaction(txId: string): number {
-    const result = this.connection.prepare("DELETE FROM files WHERE last_tx_id = ?").run(txId);
-    return result.changes;
+    return this.transaction(() => {
+      if (this.fts5Enabled) {
+        this.connection
+          .prepare("DELETE FROM files_fts WHERE file_id IN (SELECT id FROM files WHERE last_tx_id = ?)")
+          .run(txId);
+      }
+      const result = this.connection.prepare("DELETE FROM files WHERE last_tx_id = ?").run(txId);
+      return result.changes;
+    });
+  }
+
+  /** Lists indexed files for manual-move reconciliation against the filesystem. */
+  listFilesForReconciliation(limit = 20_000): FileIndexRow[] {
+    const rows = this.connection
+      .prepare("SELECT * FROM files ORDER BY last_seen_at DESC, id DESC LIMIT ?")
+      .all(Math.max(1, Math.min(limit, 50_000))) as FileRow[];
+    return rows.map(mapFileRow);
+  }
+
+  /** Updates the stored path for an existing file index row (and its FTS5 entry). */
+  updateFilePath(id: number, newPath: string, category?: string): void {
+    const now = Date.now();
+    this.transaction(() => {
+      this.connection
+        .prepare(
+          `UPDATE files
+           SET path = ?, last_seen_at = ?, category = COALESCE(?, category)
+           WHERE id = ?`,
+        )
+        .run(newPath, now, category ?? null, id);
+      if (this.fts5Enabled) {
+        const stored = this.connection
+          .prepare(
+            "SELECT id, path, original_name, category, tags, summary, source_context FROM files WHERE id = ?",
+          )
+          .get(id) as
+          | {
+              id: number;
+              path: string;
+              original_name: string | null;
+              category: string | null;
+              tags: string | null;
+              summary: string | null;
+              source_context: string | null;
+            }
+          | undefined;
+        if (stored) {
+          this.connection.prepare("DELETE FROM files_fts WHERE file_id = ?").run(stored.id);
+          this.connection
+            .prepare(
+              `INSERT INTO files_fts (file_id, path, original_name, category, tags, summary, source_context)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              stored.id,
+              stored.path,
+              stored.original_name ?? "",
+              stored.category ?? "",
+              stored.tags ?? "",
+              stored.summary ?? "",
+              stored.source_context ?? "",
+            );
+        }
+      }
+    });
+  }
+
+  private buildFileSearchWhere(options: FileSearchOptions): { where: string; params: SqlValue[] } {
+    const clauses: string[] = [];
+    const params: SqlValue[] = [];
+    if (options.extension) {
+      const extension = options.extension.startsWith(".") ? options.extension : `.${options.extension}`;
+      clauses.push("f.ext = ?");
+      params.push(extension.toLowerCase());
+    }
+    if (options.category) {
+      clauses.push("lower(COALESCE(f.category, '')) LIKE ? ESCAPE '\\'");
+      params.push(`%${escapeSqlLike(options.category.trim().toLowerCase())}%`);
+    }
+    if (options.dirPrefix?.trim()) {
+      const normalized = options.dirPrefix.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+      if (normalized) {
+        const lowerNormalized = normalized.toLowerCase();
+        const isAbsolutePrefix = /^[a-z]:\//i.test(normalized) || normalized.startsWith("/");
+        if (isAbsolutePrefix) {
+          const escaped = escapeSqlLike(lowerNormalized);
+          clauses.push(
+            "(lower(replace(f.path, '\\', '/')) = ? OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\')",
+          );
+          params.push(lowerNormalized, `${escaped}/%`);
+        } else {
+          const relative = lowerNormalized.replace(/^\.\//, "").replace(/^\/+/, "");
+          if (relative) {
+            const escaped = escapeSqlLike(relative);
+            clauses.push(
+              `(lower(replace(f.path, '\\', '/')) = ?
+                OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\'
+                OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\'
+                OR lower(replace(f.path, '\\', '/')) LIKE ? ESCAPE '\\')`,
+            );
+            params.push(relative, `${escaped}/%`, `%/${escaped}`, `%/${escaped}/%`);
+          }
+        }
+      }
+    }
+    const sourceIds = [
+      ...new Set([
+        ...(options.sourceIds ?? []),
+        ...(options.sourceId ? [options.sourceId] : []),
+      ]),
+    ];
+    if (sourceIds.length > 0) {
+      clauses.push(`COALESCE(f.source_id, t.source_id) IN (${sourceIds.map(() => "?").join(", ")})`);
+      params.push(...sourceIds);
+    }
+    if (options.query) {
+      const trimmed = options.query.trim();
+      const likePattern = `%${escapeSqlLike(trimmed)}%`;
+      const ftsQuery = this.fts5Enabled ? buildFtsQuery(trimmed) : undefined;
+      const likeClauses = [
+        "f.path LIKE ? ESCAPE '\\'",
+        "f.sha256 LIKE ?",
+        "COALESCE(f.category, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.tags, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.summary, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.original_name, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.source_context, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.source_path, '') LIKE ? ESCAPE '\\'",
+      ];
+      if (ftsQuery) {
+        clauses.push(`(
+          f.id IN (SELECT file_id FROM files_fts WHERE files_fts MATCH ?)
+          OR ${likeClauses.join("\n          OR ")}
+        )`);
+        params.push(ftsQuery, ...likeClauses.map(() => likePattern));
+      } else {
+        clauses.push(`(
+          ${likeClauses.join("\n          OR ")}
+        )`);
+        params.push(...likeClauses.map(() => likePattern));
+      }
+    }
+    return {
+      where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "",
+      params,
+    };
   }
 
   searchFiles(options: FileSearchOptions = {}): FileIndexRow[] {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
-    const clauses: string[] = [];
-    const params: SqlValue[] = [];
-    if (options.query) {
-      clauses.push("(path LIKE ? ESCAPE '\\' OR sha256 LIKE ?)");
-      const escaped = options.query.replace(/[\\%_]/g, (character) => `\\${character}`);
-      params.push(`%${escaped}%`, `%${escaped}%`);
-    }
-    if (options.extension) {
-      const extension = options.extension.startsWith(".") ? options.extension : `.${options.extension}`;
-      clauses.push("ext = ?");
-      params.push(extension.toLowerCase());
-    }
-    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const { where, params } = this.buildFileSearchWhere(options);
     const rows = this.connection
-      .prepare(`SELECT * FROM files ${where} ORDER BY last_seen_at DESC LIMIT ?`)
+      .prepare(
+        `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
+                f.summary, f.original_name, f.first_seen_at, f.last_seen_at, f.last_tx_id,
+                f.source_path, f.source_context,
+                COALESCE(f.source_id, t.source_id) AS source_id
+           FROM files f
+           LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
+           ${where}
+          ORDER BY f.last_seen_at DESC LIMIT ?`,
+      )
       .all(...params, limit) as FileRow[];
     return rows.map(mapFileRow);
+  }
+
+  searchFilesPaged(options: PagedFileSearchOptions = {}): PagedResult<FileIndexRow> {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const { where, params } = this.buildFileSearchWhere(options);
+    const countRow = this.connection
+      .prepare(
+        `SELECT COUNT(*) AS count
+           FROM files f
+           LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
+           ${where}`,
+      )
+      .get(...params) as { count: number } | undefined;
+    const rows = this.connection
+      .prepare(
+        `SELECT f.id, f.path, f.sha256, f.size, f.mime, f.ext, f.category, f.tags,
+                f.summary, f.original_name, f.first_seen_at, f.last_seen_at, f.last_tx_id,
+                f.source_path, f.source_context,
+                COALESCE(f.source_id, t.source_id) AS source_id
+           FROM files f
+           LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
+           ${where}
+          ORDER BY f.last_seen_at DESC, f.id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset) as FileRow[];
+    return {
+      items: rows.map(mapFileRow),
+      total: countRow?.count ?? 0,
+    };
+  }
+
+  /** Counts the index by source, used by the cross-source L3 query tool. */
+  listFileSources(): FileSourceSummary[] {
+    const rows = this.connection
+      .prepare(
+        `SELECT COALESCE(f.source_id, t.source_id) AS source_id,
+                COUNT(*) AS files, COALESCE(SUM(f.size), 0) AS bytes
+           FROM files f
+           LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
+          GROUP BY COALESCE(f.source_id, t.source_id)
+          ORDER BY files DESC`,
+      )
+      .all() as Array<{ source_id: string | null; files: number; bytes: number }>;
+    return rows.map((row) => ({
+      ...(row.source_id ? { sourceId: row.source_id } : {}),
+      files: row.files,
+      bytes: row.bytes,
+    }));
+  }
+
+  /**
+   * Read-only search over archived files joined with their settled routing
+   * transactions, used by the L1/L2 router's `pifv_search_ledger` probe.
+   */
+  searchArchivedRecords(options: FileSearchOptions = {}): LedgerArchiveSearchResult[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 10, 50));
+    const clauses: string[] = [
+      "(t.tx_id IS NULL OR (t.status = 'applied' AND t.review = 0 AND t.undone_at IS NULL))",
+    ];
+    const params: SqlValue[] = [];
+    if (options.extension) {
+      const extension = options.extension.startsWith(".") ? options.extension : `.${options.extension}`;
+      clauses.push("f.ext = ?");
+      params.push(extension.toLowerCase());
+    }
+    if (options.category) {
+      clauses.push("lower(COALESCE(f.category, t.category, '')) LIKE ? ESCAPE '\\'");
+      params.push(`%${escapeSqlLike(options.category.trim().toLowerCase())}%`);
+    }
+    const sourceIds = [
+      ...new Set([
+        ...(options.sourceIds ?? []),
+        ...(options.sourceId ? [options.sourceId] : []),
+      ]),
+    ];
+    if (sourceIds.length > 0) {
+      clauses.push(`COALESCE(f.source_id, t.source_id) IN (${sourceIds.map(() => "?").join(", ")})`);
+      params.push(...sourceIds);
+    }
+    if (options.query) {
+      const trimmed = options.query.trim();
+      const likePattern = `%${escapeSqlLike(trimmed)}%`;
+      const ftsQuery = this.fts5Enabled ? buildFtsQuery(trimmed) : undefined;
+      const likeClauses = [
+        "f.path LIKE ? ESCAPE '\\'",
+        "COALESCE(f.original_name, t.original_name, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.category, t.category, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.tags, t.tags, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.summary, t.summary, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(t.target_dir, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.source_context, t.source_context, '') LIKE ? ESCAPE '\\'",
+        "COALESCE(f.source_path, '') LIKE ? ESCAPE '\\'",
+      ];
+      if (ftsQuery) {
+        clauses.push(`(
+          f.id IN (SELECT file_id FROM files_fts WHERE files_fts MATCH ?)
+          OR ${likeClauses.join("\n          OR ")}
+        )`);
+        params.push(ftsQuery, ...likeClauses.map(() => likePattern));
+      } else {
+        clauses.push(`(
+          ${likeClauses.join("\n          OR ")}
+        )`);
+        params.push(...likeClauses.map(() => likePattern));
+      }
+    }
+    const rows = this.connection
+      .prepare(
+        `SELECT f.path, f.ext, f.mime, f.last_seen_at,
+                COALESCE(f.original_name, t.original_name) AS original_name,
+                COALESCE(f.category, t.category) AS category,
+                COALESCE(f.tags, t.tags) AS tags,
+                COALESCE(f.summary, t.summary) AS summary,
+                COALESCE(f.source_path, f.path) AS source_path,
+                COALESCE(f.source_context, t.source_context) AS source_context,
+                t.target_dir,
+                COALESCE(f.source_id, t.source_id) AS source_id
+           FROM files f
+           LEFT JOIN transactions t ON t.tx_id = f.last_tx_id
+          WHERE ${clauses.join(" AND ")}
+          ORDER BY f.last_seen_at DESC
+          LIMIT ?`,
+      )
+      .all(...params, limit) as Array<{
+      path: string;
+      ext: string;
+      mime: string;
+      last_seen_at: number;
+      original_name: string | null;
+      category: string | null;
+      tags: string | null;
+      summary: string | null;
+      source_path: string | null;
+      source_context: string | null;
+      target_dir: string | null;
+      source_id: string | null;
+    }>;
+
+    return rows.map((row) => {
+      const sourceContext = parseSourceContext(row.source_context);
+      return {
+        path: row.path,
+        ext: row.ext,
+        mime: row.mime,
+        lastSeenAt: row.last_seen_at,
+        ...(row.original_name ? { originalName: row.original_name } : {}),
+        ...(row.category ? { category: row.category } : {}),
+        tags: parseTags(row.tags),
+        ...(row.summary ? { summary: row.summary } : {}),
+        ...(row.target_dir ? { targetDir: row.target_dir } : {}),
+        ...(row.source_id ? { sourceId: row.source_id } : {}),
+        ...(row.source_path ? { sourcePath: row.source_path } : {}),
+        ...(sourceContext ? { sourceContext } : {}),
+      };
+    });
   }
 
   stats(): LedgerStats {
@@ -565,6 +1203,104 @@ export class Ledger {
     };
   }
 
+  observabilityStats(): ObservabilityStats {
+    const tierCounts = { tier0: 0, tier1: 0, tier1_5: 0, tier2: 0 };
+    const tierRows = this.connection
+      .prepare(
+        `SELECT COALESCE(tier, CASE WHEN router = 'rule' THEN 1 ELSE 2 END) AS effective_tier,
+                COUNT(*) AS count
+           FROM transactions
+          WHERE status = 'applied' AND dry_run = 0
+          GROUP BY effective_tier`,
+      )
+      .all() as Array<{ effective_tier: number; count: number }>;
+    for (const row of tierRows) {
+      if (row.effective_tier === 0) tierCounts.tier0 += row.count;
+      else if (row.effective_tier === 1) tierCounts.tier1 += row.count;
+      else if (row.effective_tier === 1.5) tierCounts.tier1_5 += row.count;
+      else tierCounts.tier2 += row.count;
+    }
+
+    const deterministic = tierCounts.tier0 + tierCounts.tier1 + tierCounts.tier1_5;
+    const total = deterministic + tierCounts.tier2;
+    const tier1InterceptionRate = total > 0 ? deterministic / total : 0;
+
+    const totals = this.connection
+      .prepare(
+        `SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                COALESCE(SUM(tool_calls), 0) AS tool_calls,
+                COALESCE(AVG(latency_ms), 0) AS avg_latency_ms
+           FROM transactions
+          WHERE dry_run = 0`,
+      )
+      .get() as
+      | {
+          input_tokens: number;
+          output_tokens: number;
+          cache_read_tokens: number;
+          cost_usd: number;
+          tool_calls: number;
+          avg_latency_ms: number;
+        }
+      | undefined;
+
+    const bucketRows = this.connection
+      .prepare(
+        `SELECT COALESCE(f.ext, '') AS file_ext,
+                COALESCE(t.target_dir, '') AS target_dir,
+                COUNT(*) AS count,
+                COALESCE(SUM(COALESCE(t.input_tokens, 0) + COALESCE(t.output_tokens, 0)), 0) AS total_tokens,
+                COALESCE(SUM(COALESCE(t.cost_usd, 0)), 0) AS cost_usd,
+                COALESCE(SUM(COALESCE(t.tool_calls, 0)), 0) AS tool_calls,
+                COALESCE(AVG(t.latency_ms), 0) AS avg_latency_ms
+           FROM transactions t
+           LEFT JOIN files f ON f.last_tx_id = t.tx_id
+          WHERE t.status = 'applied'
+            AND t.dry_run = 0
+            AND t.review = 0
+            AND t.undone_at IS NULL
+            AND t.target_dir LIKE 'Workspace/%'
+            AND (t.rule_id IS NULL OR t.rule_id = '')
+          GROUP BY file_ext, t.target_dir
+          ORDER BY total_tokens DESC, cost_usd DESC, count DESC
+          LIMIT 10`,
+      )
+      .all() as Array<{
+      file_ext: string;
+      target_dir: string;
+      count: number;
+      total_tokens: number;
+      cost_usd: number;
+      tool_calls: number;
+      avg_latency_ms: number;
+    }>;
+
+    return {
+      tierCounts,
+      tier1InterceptionRate,
+      totalTokens: {
+        input: totals?.input_tokens ?? 0,
+        output: totals?.output_tokens ?? 0,
+        cacheRead: totals?.cache_read_tokens ?? 0,
+      },
+      totalCostUsd: totals?.cost_usd ?? 0,
+      totalToolCalls: totals?.tool_calls ?? 0,
+      avgLatencyMs: Math.round(totals?.avg_latency_ms ?? 0),
+      topCostBuckets: bucketRows.map((row) => ({
+        fileExt: row.file_ext,
+        targetDir: row.target_dir,
+        count: row.count,
+        totalTokens: row.total_tokens,
+        costUsd: row.cost_usd,
+        toolCalls: row.tool_calls,
+        avgLatencyMs: Math.round(row.avg_latency_ms),
+      })),
+    };
+  }
+
   // --------------------------------------------------------- transactions
 
   createTransaction(record: TransactionRecord): void {
@@ -573,9 +1309,10 @@ export class Ledger {
         .prepare(
           `INSERT INTO transactions
              (tx_id, created_at, status, dry_run, source_id, adapter_id, confidence, rule_id, notes,
-              category, tags, summary, original_name, mime, router, text_preview, target_dir,
-              suggested_dir, review, resolved_at, resolution, resolution_tx_id, undone_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              category, tags, summary, original_name, mime, router, text_preview, source_context,
+              target_dir, suggested_dir, suggested_name, review, resolved_at, resolution, resolution_tx_id, undone_at,
+              tier, input_tokens, output_tokens, cache_read_tokens, cost_usd, tool_calls, latency_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           record.txId,
@@ -594,13 +1331,22 @@ export class Ledger {
           record.mime ?? null,
           record.router ?? null,
           record.textPreview ?? null,
+          serializeSourceContext(record.sourceContext),
           record.targetDir ?? null,
           record.suggestedDir ?? null,
+          record.suggestedName ?? null,
           record.review ? 1 : 0,
           record.resolvedAt ?? null,
           record.resolution ?? null,
           record.resolutionTxId ?? null,
           record.undoneAt ?? null,
+          record.tier ?? null,
+          record.inputTokens ?? null,
+          record.outputTokens ?? null,
+          record.cacheReadTokens ?? null,
+          record.costUsd ?? null,
+          record.toolCalls ?? null,
+          record.latencyMs ?? null,
         );
       for (const operation of record.operations) {
         this.insertOperation(record.txId, operation);
@@ -688,6 +1434,55 @@ export class Ledger {
     return rows.map((row) => this.hydrateTransaction(row));
   }
 
+  listTransactionsPaged(options: PagedTransactionListOptions = {}): PagedResult<TransactionRecord> {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const clauses: string[] = [];
+    const params: SqlValue[] = [];
+    if (options.status) {
+      clauses.push("status = ?");
+      params.push(options.status);
+    }
+    if (options.review !== undefined) {
+      clauses.push("review = ?");
+      params.push(options.review ? 1 : 0);
+    }
+    if (options.sourceId) {
+      clauses.push("source_id = ?");
+      params.push(options.sourceId);
+    }
+    if (options.router) {
+      clauses.push("router = ?");
+      params.push(options.router);
+    }
+    if (options.query?.trim()) {
+      const pattern = `%${escapeSqlLike(options.query.trim())}%`;
+      clauses.push(`(
+        tx_id LIKE ? ESCAPE '\\'
+        OR COALESCE(original_name, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(category, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(tags, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(summary, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(target_dir, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(suggested_dir, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(rule_id, '') LIKE ? ESCAPE '\\'
+        OR COALESCE(notes, '') LIKE ? ESCAPE '\\'
+      )`);
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const countRow = this.connection
+      .prepare(`SELECT COUNT(*) AS count FROM transactions ${where}`)
+      .get(...params) as { count: number } | undefined;
+    const rows = this.connection
+      .prepare(`SELECT * FROM transactions ${where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+      .all(...params, limit, offset) as TransactionRow[];
+    return {
+      items: rows.map((row) => this.hydrateTransaction(row)),
+      total: countRow?.count ?? 0,
+    };
+  }
+
   /**
    * Review queue: applied transactions that landed in `_Review` and have not
    * been approved, moved or undone yet.
@@ -741,6 +1536,121 @@ export class Ledger {
     return result.changes;
   }
 
+  // --------------------------------------------------- cache observations
+
+  createCacheObservation(record: CacheObservationRecord): void {
+    this.connection
+      .prepare(
+        `INSERT INTO cache_observations
+           (tx_id, source_ids, observation_dir, manifest_path, created_at, release_after,
+            status, file_count, total_bytes, released_at, restored_at, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.txId,
+        JSON.stringify(record.sourceIds),
+        record.observationDir,
+        record.manifestPath ?? null,
+        record.createdAt,
+        record.releaseAfter,
+        record.status,
+        record.fileCount,
+        record.totalBytes,
+        record.releasedAt ?? null,
+        record.restoredAt ?? null,
+        record.notes ?? null,
+      );
+  }
+
+  getCacheObservation(txId: string): CacheObservationRecord | undefined {
+    const row = this.connection
+      .prepare("SELECT * FROM cache_observations WHERE tx_id = ?")
+      .get(txId) as CacheObservationRow | undefined;
+    return row ? mapCacheObservationRow(row) : undefined;
+  }
+
+  listCacheObservations(limit = 50): CacheObservationRecord[] {
+    const bounded = Number.isFinite(limit) ? Math.max(1, Math.min(limit, 200)) : 50;
+    const rows = this.connection
+      .prepare("SELECT * FROM cache_observations ORDER BY created_at DESC, rowid DESC LIMIT ?")
+      .all(bounded) as CacheObservationRow[];
+    return rows.map(mapCacheObservationRow);
+  }
+
+  /** Marks one observation released. Only an observation still in its window moves. */
+  markCacheObservationReleased(txId: string, releasedAt = Date.now()): boolean {
+    const result = this.connection
+      .prepare(
+        `UPDATE cache_observations
+            SET status = 'released', released_at = ?
+          WHERE tx_id = ? AND status = 'observing'`,
+      )
+      .run(releasedAt, txId);
+    return result.changes > 0;
+  }
+
+  /** Called by undo after a cache staging transaction is restored. */
+  markCacheObservationRestored(txId: string, restoredAt = Date.now()): boolean {
+    const result = this.connection
+      .prepare(
+        `UPDATE cache_observations
+            SET status = 'restored', restored_at = ?
+          WHERE tx_id = ? AND status = 'observing'`,
+      )
+      .run(restoredAt, txId);
+    return result.changes > 0;
+  }
+
+  cacheObservationSummary(now = Date.now()): {
+    observing: number;
+    due: number;
+    released: number;
+    restored: number;
+    failed: number;
+    observingBytes: number;
+    dueBytes: number;
+  } {
+    const rows = this.connection
+      .prepare(
+        `SELECT status,
+                COUNT(*) AS count,
+                COALESCE(SUM(total_bytes), 0) AS bytes,
+                COALESCE(SUM(CASE WHEN status = 'observing' AND release_after <= ? THEN 1 ELSE 0 END), 0) AS due,
+                COALESCE(SUM(CASE WHEN status = 'observing' AND release_after <= ? THEN total_bytes ELSE 0 END), 0) AS due_bytes,
+                COALESCE(SUM(CASE WHEN status = 'observing' THEN total_bytes ELSE 0 END), 0) AS observing_bytes
+           FROM cache_observations
+          GROUP BY status`,
+      )
+      .all(now, now) as Array<{
+      status: CacheObservationStatus;
+      count: number;
+      bytes: number;
+      due: number;
+      due_bytes: number;
+      observing_bytes: number;
+    }>;
+    const summary = {
+      observing: 0,
+      due: 0,
+      released: 0,
+      restored: 0,
+      failed: 0,
+      observingBytes: 0,
+      dueBytes: 0,
+    };
+    for (const row of rows) {
+      if (row.status === "observing") {
+        summary.observing += row.count;
+        summary.due += row.due;
+        summary.observingBytes += row.observing_bytes;
+        summary.dueBytes += row.due_bytes;
+      } else if (row.status === "released") summary.released += row.count;
+      else if (row.status === "restored") summary.restored += row.count;
+      else if (row.status === "failed") summary.failed += row.count;
+    }
+    return summary;
+  }
+
   // ------------------------------------------------------------- feedback
 
   /**
@@ -762,15 +1672,16 @@ export class Ledger {
       const result = this.connection
         .prepare(
           `INSERT INTO feedback_events
-             (created_at, kind, tx_id, file_name, file_ext, mime, size, sha256,
+             (created_at, kind, tx_id, source_id, file_name, file_ext, mime, size, sha256,
               predicted_dir, predicted_path, corrected_dir, corrected_path,
               category, tags, summary, reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           createdAt,
           input.kind,
           input.txId ?? null,
+          input.sourceId ?? null,
           input.fileName,
           fileExt,
           mime,
@@ -820,6 +1731,28 @@ export class Ledger {
     return rows.map(mapFeedbackRow);
   }
 
+  listFeedbackPaged(options: PagedFeedbackListOptions = {}): PagedResult<FeedbackEvent> {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const clauses: string[] = [];
+    const params: SqlValue[] = [];
+    if (options.kind) {
+      clauses.push("kind = ?");
+      params.push(options.kind);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const countRow = this.connection
+      .prepare(`SELECT COUNT(*) AS count FROM feedback_events ${where}`)
+      .get(...params) as { count: number } | undefined;
+    const rows = this.connection
+      .prepare(`SELECT * FROM feedback_events ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...params, limit, offset) as FeedbackRow[];
+    return {
+      items: rows.map(mapFeedbackRow),
+      total: countRow?.count ?? 0,
+    };
+  }
+
   /**
    * Short-term memory. Feedback is ranked by extension, MIME family, filename
    * tokens and path tokens; `keyword` additionally searches the stored reason,
@@ -827,21 +1760,38 @@ export class Ledger {
    * returned so the L3 context can show a general correction memory.
    */
   recallFeedback(
-    input: { name?: string; ext?: string; mime?: string; path?: string; keyword?: string },
+    input: {
+      name?: string;
+      ext?: string;
+      mime?: string;
+      path?: string;
+      textPreview?: string;
+      keyword?: string;
+      sourceId?: string;
+    },
     limit = 5,
   ): FeedbackEvent[] {
     const name = input.name?.trim() ?? "";
+    const effectiveName = name || (input.path ? path.basename(input.path) : "");
     const ext = normalizeExtension(
       input.ext ?? (name ? path.extname(name) : input.path ? path.extname(input.path) : ""),
     );
     const mime = input.mime?.trim().toLowerCase() ?? "";
-    const tokens = new Set(name ? meaningfulFileNameTokens(name) : []);
+    const sourceId = input.sourceId?.trim() ?? "";
+    const tokens = new Set(effectiveName ? meaningfulFileNameTokens(effectiveName) : []);
     const pathTokens = new Set(input.path ? meaningfulFileNameTokens(input.path) : []);
+    const contentTokens = new Set(
+      input.textPreview ? meaningfulFileNameTokens(input.textPreview.slice(0, 1_200)).slice(0, 30) : [],
+    );
     const keyword = input.keyword?.trim().toLowerCase() ?? "";
     const keywordTokens = keyword ? meaningfulFileNameTokens(keyword).slice(0, 40) : [];
-    const hasCriteria = Boolean(ext || mime || tokens.size > 0 || pathTokens.size > 0 || keyword);
+    const hasCriteria = Boolean(
+      ext || mime || sourceId || tokens.size > 0 || pathTokens.size > 0 || contentTokens.size > 0 || keyword,
+    );
+    const ambiguousExt = AMBIGUOUS_FEEDBACK_EXTENSIONS.has(ext);
+    const lowInfoName = Boolean(effectiveName && isLowInformationFileName(effectiveName));
     // Do not let a long-lived ledger bury an old, still-relevant correction:
-    // recent events are mixed with every event matching the extension or MIME.
+    // recent events are mixed with every event matching the extension, MIME or sourceId.
     // Retracted positives stay in the audit log but never become few-shot
     // evidence again.
     const rows = this.connection
@@ -852,27 +1802,66 @@ export class Ledger {
              id IN (SELECT id FROM feedback_events ORDER BY created_at DESC, id DESC LIMIT 200)
              OR (file_ext <> '' AND file_ext = ?)
              OR (mime <> '' AND lower(mime) = ?)
+             OR (? <> '' AND source_id = ?)
            )
          ORDER BY created_at DESC, id DESC LIMIT 1000`,
       )
-      .all(ext, mime) as FeedbackRow[];
+      .all(ext, mime, sourceId, sourceId) as FeedbackRow[];
     const bounded = Math.max(1, Math.min(limit, 20));
 
     if (!hasCriteria) return rows.slice(0, bounded).map(mapFeedbackRow);
 
     const scored = rows
       .map((row) => {
+        let semanticOverlap = 0;
         let score = 0;
-        if (row.file_ext && row.file_ext === ext) score += 4;
-        if (mime && row.mime.toLowerCase() === mime) score += 3;
-        else if (mime && mimeTypeOf(row.mime) === mimeTypeOf(mime)) score += 1;
+        const rowExt = row.file_ext.toLowerCase();
+        if (sourceId && row.source_id === sourceId) {
+          score += 4;
+          semanticOverlap += 1;
+        }
         const sharedTokens = meaningfulFileNameTokens(row.file_name).filter((token) => tokens.has(token));
-        score += Math.min(sharedTokens.length, 3);
+        if (sharedTokens.length > 0) {
+          score += Math.min(sharedTokens.length, 4) * 4;
+          semanticOverlap += sharedTokens.length;
+        }
+
+        const semanticText = [row.reason, row.summary, row.tags, row.category, row.corrected_dir]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        const rowContentTokens = new Set(
+          meaningfulFileNameTokens([row.file_name, row.reason, row.summary, row.tags, row.category].filter(Boolean).join(" ")),
+        );
+
+        if (tokens.size > 0 && semanticText) {
+          const semanticMatches = [...tokens].filter((token) => semanticText.includes(token.toLowerCase())).length;
+          if (semanticMatches > 0) {
+            score += Math.min(semanticMatches, 3) * 2;
+            semanticOverlap += semanticMatches;
+          }
+        }
+        if (contentTokens.size > 0) {
+          let contentMatches = 0;
+          for (const token of contentTokens) {
+            if (rowContentTokens.has(token) || (semanticText && semanticText.includes(token.toLowerCase()))) {
+              contentMatches += 1;
+            }
+          }
+          if (contentMatches > 0) {
+            score += Math.min(contentMatches, 5) * 3;
+            semanticOverlap += contentMatches;
+          }
+        }
         if (pathTokens.size > 0) {
           const rowPathTokens = new Set(
             meaningfulFileNameTokens(`${row.predicted_path ?? ""} ${row.corrected_path ?? ""}`),
           );
-          score += Math.min([...pathTokens].filter((token) => rowPathTokens.has(token)).length, 3);
+          const pathOverlap = [...pathTokens].filter((token) => rowPathTokens.has(token)).length;
+          if (pathOverlap > 0) {
+            score += Math.min(pathOverlap, 3) * 3;
+            semanticOverlap += pathOverlap;
+          }
         }
         if (keyword) {
           const haystack = [
@@ -883,17 +1872,40 @@ export class Ledger {
             row.reason,
             row.summary,
             row.tags,
+            row.source_id,
           ]
             .filter(Boolean)
             .join(" ")
             .toLowerCase();
           if (keywordTokens.length > 0) {
             const matches = keywordTokens.filter((token) => haystack.includes(token)).length;
-            score += Math.min(matches, 3) * 2;
+            if (matches > 0) {
+              score += Math.min(matches, 3) * 3;
+              semanticOverlap += matches;
+            }
           } else if (haystack.includes(keyword)) {
-            score += 2;
+            score += 3;
+            semanticOverlap += 1;
           }
         }
+
+        // Prevent generic names (`未命名.pdf`, `IMG_0001.png`) or common ambiguous
+        // extensions from recalling unrelated files purely on bare extension/MIME.
+        const suppressPureExtOnly =
+          (lowInfoName || (ambiguousExt && (tokens.size > 0 || contentTokens.size > 0))) &&
+          semanticOverlap === 0 &&
+          !keyword;
+        if (!suppressPureExtOnly) {
+          if (rowExt && rowExt === ext) {
+            score += ambiguousExt ? 1 : 3;
+          }
+          if (mime && row.mime.toLowerCase() === mime) {
+            score += ambiguousExt ? 1 : 2;
+          } else if (!ambiguousExt && mime && mimeTypeOf(row.mime) === mimeTypeOf(mime)) {
+            score += 1;
+          }
+        }
+
         return { row, score };
       })
       .filter((entry) => entry.score > 0)
@@ -954,11 +1966,20 @@ export class Ledger {
     const rows = this.connection
       .prepare(
         `SELECT * FROM preferences
-         WHERE proposed_at IS NULL AND sample_count >= ?
+         WHERE proposed_at IS NULL
+           AND sample_count >= ?
+           AND sample_count > COALESCE(last_evaluated_count, 0)
          ORDER BY sample_count DESC, last_seen_at DESC`,
       )
       .all(Math.max(1, threshold)) as PreferenceRow[];
     return rows.map(mapPreferenceRow);
+  }
+
+  /** Records that a preference was evaluated at `sampleCount` so unpromotable items are skipped until new samples arrive. */
+  markPreferenceEvaluated(signature: string, sampleCount: number): void {
+    this.connection
+      .prepare("UPDATE preferences SET last_evaluated_count = MAX(COALESCE(last_evaluated_count, 0), ?) WHERE signature = ?")
+      .run(sampleCount, signature);
   }
 
   /** Positive correction samples that formed one preference. */
@@ -991,6 +2012,21 @@ export class Ledger {
     return rows.map(mapPreferenceRow);
   }
 
+  listPreferencesPaged(options: PagedPreferencesListOptions = {}): PagedResult<PreferenceRecord> {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const countRow = this.connection
+      .prepare("SELECT COUNT(*) AS count FROM preferences")
+      .get() as { count: number } | undefined;
+    const rows = this.connection
+      .prepare("SELECT * FROM preferences ORDER BY sample_count DESC, last_seen_at DESC LIMIT ? OFFSET ?")
+      .all(limit, offset) as PreferenceRow[];
+    return {
+      items: rows.map(mapPreferenceRow),
+      total: countRow?.count ?? 0,
+    };
+  }
+
   // --------------------------------------------------------- rule evolution
 
   /**
@@ -1007,6 +2043,36 @@ export class Ledger {
     return this.listDecisionSamples(limit, false);
   }
 
+  /** Negative counter-examples from undone decisions; used by rule replay. */
+  listUndoCounterExamples(limit = 500): UndoCounterExample[] {
+    const rows = this.connection
+      .prepare(
+        `SELECT file_name, file_ext, mime, predicted_dir, reason, created_at
+           FROM feedback_events
+          WHERE kind = 'undo'
+            AND retracted_at IS NULL
+            AND predicted_dir IS NOT NULL
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?`,
+      )
+      .all(Math.max(1, Math.min(limit, 5_000))) as Array<{
+      file_name: string;
+      file_ext: string;
+      mime: string;
+      predicted_dir: string;
+      reason: string | null;
+      created_at: number;
+    }>;
+    return rows.map((row) => ({
+      fileName: row.file_name,
+      fileExt: row.file_ext,
+      mime: row.mime,
+      predictedDir: row.predicted_dir,
+      ...(row.reason ? { reason: row.reason } : {}),
+      createdAt: row.created_at,
+    }));
+  }
+
   private listDecisionSamples(limit: number, includeRuleDecisions: boolean): DecisionSample[] {
     const routers = includeRuleDecisions ? "('rule', 'pi', 'mock')" : "('pi', 'mock')";
     const ruleFilter = includeRuleDecisions ? "" : "AND (t.rule_id IS NULL OR t.rule_id = '')";
@@ -1014,6 +2080,8 @@ export class Ledger {
       .prepare(
         `SELECT t.tx_id, t.created_at, t.original_name AS file_name, t.mime,
                 t.source_id, t.target_dir, t.category, t.router, t.rule_id,
+                t.text_preview, t.input_tokens, t.output_tokens, t.cache_read_tokens,
+                t.cost_usd, t.tool_calls, t.latency_ms,
                 f.ext AS file_ext, f.size AS file_size
            FROM transactions t
            LEFT JOIN files f ON f.last_tx_id = t.tx_id
@@ -1044,6 +2112,13 @@ export class Ledger {
         ...(row.category ? { category: row.category } : {}),
         ...(row.router ? { router: row.router } : {}),
         ...(row.rule_id ? { ruleId: row.rule_id } : {}),
+        ...(row.text_preview ? { textPreview: row.text_preview } : {}),
+        ...(row.input_tokens !== null ? { inputTokens: row.input_tokens } : {}),
+        ...(row.output_tokens !== null ? { outputTokens: row.output_tokens } : {}),
+        ...(row.cache_read_tokens !== null ? { cacheReadTokens: row.cache_read_tokens } : {}),
+        ...(row.cost_usd !== null ? { costUsd: row.cost_usd } : {}),
+        ...(row.tool_calls !== null ? { toolCalls: row.tool_calls } : {}),
+        ...(row.latency_ms !== null ? { latencyMs: row.latency_ms } : {}),
       };
     });
   }
@@ -1052,6 +2127,7 @@ export class Ledger {
     const operations = this.connection
       .prepare("SELECT * FROM operations_log WHERE tx_id = ? ORDER BY seq ASC")
       .all(row.tx_id) as OperationRow[];
+    const sourceContext = parseSourceContext(row.source_context);
     return {
       txId: row.tx_id,
       createdAt: row.created_at,
@@ -1069,13 +2145,22 @@ export class Ledger {
       ...(row.mime ? { mime: row.mime } : {}),
       ...(row.router ? { router: row.router } : {}),
       ...(row.text_preview ? { textPreview: row.text_preview } : {}),
+      ...(sourceContext ? { sourceContext } : {}),
       ...(row.target_dir ? { targetDir: row.target_dir } : {}),
       ...(row.suggested_dir ? { suggestedDir: row.suggested_dir } : {}),
+      ...(row.suggested_name ? { suggestedName: row.suggested_name } : {}),
       ...(row.review === 1 ? { review: true } : {}),
       ...(row.resolved_at !== null ? { resolvedAt: row.resolved_at } : {}),
       ...(row.resolution ? { resolution: row.resolution } : {}),
       ...(row.resolution_tx_id ? { resolutionTxId: row.resolution_tx_id } : {}),
       ...(row.undone_at !== null ? { undoneAt: row.undone_at } : {}),
+      ...(row.tier !== null ? { tier: row.tier as TransactionRecord["tier"] } : {}),
+      ...(row.input_tokens !== null ? { inputTokens: row.input_tokens } : {}),
+      ...(row.output_tokens !== null ? { outputTokens: row.output_tokens } : {}),
+      ...(row.cache_read_tokens !== null ? { cacheReadTokens: row.cache_read_tokens } : {}),
+      ...(row.cost_usd !== null ? { costUsd: row.cost_usd } : {}),
+      ...(row.tool_calls !== null ? { toolCalls: row.tool_calls } : {}),
+      ...(row.latency_ms !== null ? { latencyMs: row.latency_ms } : {}),
       operations: operations.map((operation) => ({
         seq: operation.seq,
         type: operation.op_type,
@@ -1105,10 +2190,12 @@ export class Ledger {
     const now = Date.now();
     this.connection
       .prepare(
-        `INSERT INTO task_queue (path, source_id, status, attempts, last_error, created_at, updated_at)
-         VALUES (?, ?, 'pending', 0, NULL, ?, ?)
+        `INSERT INTO task_queue (path, source_id, status, attempts, last_error, next_retry_at, created_at, updated_at)
+         VALUES (?, ?, 'pending', 0, NULL, NULL, ?, ?)
          ON CONFLICT(path, source_id) DO UPDATE SET
            status = 'pending',
+           attempts = CASE WHEN task_queue.status = 'done' THEN 0 ELSE task_queue.attempts END,
+           next_retry_at = NULL,
            updated_at = excluded.updated_at`,
       )
       .run(filePath, sourceId, now, now);
@@ -1116,17 +2203,154 @@ export class Ledger {
 
   completeTask(filePath: string, sourceId = ""): void {
     this.connection
-      .prepare("UPDATE task_queue SET status = 'done', updated_at = ? WHERE path = ? AND source_id = ?")
+      .prepare(
+        `UPDATE task_queue
+         SET status = 'done', last_error = NULL, next_retry_at = NULL, updated_at = ?
+         WHERE path = ? AND source_id = ?`,
+      )
       .run(Date.now(), filePath, sourceId);
   }
 
-  failTask(filePath: string, sourceId: string, error: string): void {
+  failTask(
+    filePath: string,
+    sourceId: string,
+    error: string,
+    options: { nextRetryAt?: number | null } = {},
+  ): void {
+    const now = Date.now();
+    const nextRetryAt = options.nextRetryAt ?? null;
     this.connection
       .prepare(
-        `UPDATE task_queue SET status = 'failed', attempts = attempts + 1, last_error = ?, updated_at = ?
+        `INSERT INTO task_queue (path, source_id, status, attempts, last_error, next_retry_at, created_at, updated_at)
+         VALUES (?, ?, 'failed', 1, ?, ?, ?, ?)
+         ON CONFLICT(path, source_id) DO UPDATE SET
+           status = 'failed',
+           attempts = task_queue.attempts + 1,
+           last_error = excluded.last_error,
+           next_retry_at = excluded.next_retry_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(filePath, sourceId, error, nextRetryAt, now, now);
+  }
+
+  getTask(filePath: string, sourceId = ""): TaskQueueEntry | undefined {
+    const row = this.connection
+      .prepare(
+        `SELECT id, path, source_id, status, attempts, last_error, next_retry_at, created_at, updated_at
+         FROM task_queue
          WHERE path = ? AND source_id = ?`,
       )
-      .run(error, Date.now(), filePath, sourceId);
+      .get(filePath, sourceId) as
+      | {
+          id: number;
+          path: string;
+          source_id: string;
+          status: "pending" | "done" | "failed";
+          attempts: number;
+          last_error: string | null;
+          next_retry_at: number | null;
+          created_at: number;
+          updated_at: number;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      path: row.path,
+      sourceId: row.source_id,
+      status: row.status,
+      attempts: row.attempts,
+      ...(row.last_error !== null ? { lastError: row.last_error } : {}),
+      ...(row.next_retry_at !== null ? { nextRetryAt: row.next_retry_at } : {}),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listRetryableTasks(
+    now = Date.now(),
+    options: { maxAttempts?: number; pendingStaleMs?: number; limit?: number } = {},
+  ): TaskQueueEntry[] {
+    const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
+    const pendingStaleBefore = now - Math.max(5_000, options.pendingStaleMs ?? 60_000);
+    const limit = Math.max(1, Math.min(options.limit ?? 50, 500));
+    const rows = this.connection
+      .prepare(
+        `SELECT id, path, source_id, status, attempts, last_error, next_retry_at, created_at, updated_at
+         FROM task_queue
+         WHERE (
+           status = 'failed'
+           AND attempts <= ?
+           AND next_retry_at IS NOT NULL
+           AND next_retry_at <= ?
+         ) OR (
+           status = 'pending'
+           AND attempts <= ?
+           AND updated_at <= ?
+         )
+         ORDER BY COALESCE(next_retry_at, updated_at) ASC, id ASC
+         LIMIT ?`,
+      )
+      .all(maxAttempts, now, maxAttempts, pendingStaleBefore, limit) as TaskQueueRow[];
+    return rows.map(mapTaskQueueRow);
+  }
+
+  listTasksPaged(options: PagedTaskListOptions = {}): PagedResult<TaskQueueEntry> {
+    const limit = Math.max(1, Math.min(options.limit ?? 20, 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const clauses: string[] = [];
+    const params: SqlValue[] = [];
+    if (options.status) {
+      clauses.push("status = ?");
+      params.push(options.status);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const countRow = this.connection
+      .prepare(`SELECT COUNT(*) AS count FROM task_queue ${where}`)
+      .get(...params) as { count: number } | undefined;
+    const rows = this.connection
+      .prepare(
+        `SELECT id, path, source_id, status, attempts, last_error, next_retry_at, created_at, updated_at
+         FROM task_queue
+         ${where}
+         ORDER BY updated_at DESC, id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset) as TaskQueueRow[];
+    return {
+      items: rows.map(mapTaskQueueRow),
+      total: countRow?.count ?? 0,
+    };
+  }
+
+  requeueFailedTasks(taskIds?: number[]): number {
+    const now = Date.now();
+    if (taskIds !== undefined) {
+      const ids = [...new Set(taskIds.filter((id) => Number.isInteger(id) && id > 0))];
+      if (ids.length === 0) return 0;
+      const placeholders = ids.map(() => "?").join(", ");
+      const result = this.connection
+        .prepare(
+          `UPDATE task_queue
+           SET status = 'pending', next_retry_at = NULL, updated_at = ?
+           WHERE status = 'failed' AND id IN (${placeholders})`,
+        )
+        .run(now, ...ids);
+      return result.changes;
+    }
+    const result = this.connection
+      .prepare(
+        `UPDATE task_queue
+         SET status = 'pending', next_retry_at = NULL, updated_at = ?
+         WHERE status = 'failed'`,
+      )
+      .run(now);
+    return result.changes;
+  }
+
+  removeTaskById(id: number): boolean {
+    const result = this.connection.prepare("DELETE FROM task_queue WHERE id = ?").run(id);
+    return result.changes > 0;
   }
 
   queueStats(): QueueStats {
@@ -1143,7 +2367,34 @@ export class Ledger {
   }
 }
 
+interface TaskQueueRow {
+  id: number;
+  path: string;
+  source_id: string;
+  status: "pending" | "done" | "failed";
+  attempts: number;
+  last_error: string | null;
+  next_retry_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function mapTaskQueueRow(row: TaskQueueRow): TaskQueueEntry {
+  return {
+    id: row.id,
+    path: row.path,
+    sourceId: row.source_id,
+    status: row.status,
+    attempts: row.attempts,
+    ...(row.last_error !== null ? { lastError: row.last_error } : {}),
+    ...(row.next_retry_at !== null ? { nextRetryAt: row.next_retry_at } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function mapFileRow(row: FileRow): FileIndexRow {
+  const sourceContext = parseSourceContext(row.source_context);
   return {
     id: row.id,
     path: row.path,
@@ -1158,6 +2409,33 @@ function mapFileRow(row: FileRow): FileIndexRow {
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
     ...(row.last_tx_id ? { lastTxId: row.last_tx_id } : {}),
+    ...(row.source_id ? { sourceId: row.source_id } : {}),
+    ...(row.source_path ? { sourcePath: row.source_path } : {}),
+    ...(sourceContext ? { sourceContext } : {}),
+  };
+}
+
+function mapCacheObservationRow(row: CacheObservationRow): CacheObservationRecord {
+  let sourceIds: string[] = [];
+  try {
+    const parsed = JSON.parse(row.source_ids) as unknown;
+    if (Array.isArray(parsed)) sourceIds = parsed.filter((value): value is string => typeof value === "string");
+  } catch {
+    sourceIds = row.source_ids ? [row.source_ids] : [];
+  }
+  return {
+    txId: row.tx_id,
+    sourceIds,
+    observationDir: row.observation_dir,
+    ...(row.manifest_path ? { manifestPath: row.manifest_path } : {}),
+    createdAt: row.created_at,
+    releaseAfter: row.release_after,
+    status: row.status,
+    fileCount: row.file_count,
+    totalBytes: row.total_bytes,
+    ...(row.released_at !== null ? { releasedAt: row.released_at } : {}),
+    ...(row.restored_at !== null ? { restoredAt: row.restored_at } : {}),
+    ...(row.notes ? { notes: row.notes } : {}),
   };
 }
 
@@ -1167,6 +2445,7 @@ function mapFeedbackRow(row: FeedbackRow): FeedbackEvent {
     createdAt: row.created_at,
     kind: row.kind,
     ...(row.tx_id ? { txId: row.tx_id } : {}),
+    ...(row.source_id ? { sourceId: row.source_id } : {}),
     fileName: row.file_name,
     fileExt: row.file_ext,
     mime: row.mime,
@@ -1195,12 +2474,32 @@ function mapPreferenceRow(row: PreferenceRow): PreferenceRecord {
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
     ...(row.proposed_at !== null ? { proposedAt: row.proposed_at } : {}),
+    ...(row.last_evaluated_count !== null ? { lastEvaluatedCount: row.last_evaluated_count } : {}),
   };
 }
 
 function serializeTags(tags: string[] | undefined): string | null {
   if (!tags || tags.length === 0) return null;
   return JSON.stringify([...new Set(tags.map((tag) => tag.trim()).filter(Boolean))]);
+}
+
+function serializeSourceContext(context: SourceContext | undefined): string | null {
+  return context ? JSON.stringify(context) : null;
+}
+
+/**
+ * Source context is untrusted, previously-validated adapter output. A
+ * malformed legacy row is ignored instead of failing the whole search.
+ */
+function parseSourceContext(value: string | null | undefined): SourceContext | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    const result = SourceContextSchema.safeParse(parsed);
+    return result.success ? result.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseTags(value: string | null | undefined): string[] {

@@ -1,14 +1,20 @@
 import path from "node:path";
 
-import type { LoadedConfig, RouterMode } from "@pifv/shared";
+import {
+  PythonSidecarPool,
+  type LoadedConfig,
+  type RouterMode,
+} from "@pifv/shared";
 import { FileExecutor, Ledger } from "@pifv/fs-guard";
 import { MockRouter, PiRuntimeHost, type SemanticRouter } from "@pifv/pi-bridge";
 
+import { CacheGovernanceService } from "./cache-governance.js";
 import { ContextAssembler } from "./context.js";
 import { ExtractorClient } from "./extractor.js";
 import { LearningService } from "./learning.js";
 import { FilePipeline, type ConfigReloadEvent } from "./pipeline.js";
 import { RuleEvolutionService } from "./evolution.js";
+import { VaultReconciler } from "./reconcile.js";
 import { ReviewService } from "./review.js";
 
 export interface PipelineRuntime {
@@ -16,11 +22,14 @@ export interface PipelineRuntime {
   ledger: Ledger;
   executor: FileExecutor;
   extractor: ExtractorClient;
+  sidecarPool: PythonSidecarPool;
   router: SemanticRouter;
   learning: LearningService;
   evolution: RuleEvolutionService;
   context: ContextAssembler;
   review: ReviewService;
+  reconciler: VaultReconciler;
+  cache: CacheGovernanceService;
   pipeline: FilePipeline;
   close: () => Promise<void>;
 }
@@ -44,12 +53,18 @@ function uniquePaths(values: string[]): string[] {
   return result;
 }
 
-/** Wires ledger, executor, extractor, router and pipeline exactly once. */
+/** Wires ledger, executor, unified sidecar pool, router and pipeline once. */
 export async function createRuntime(config: LoadedConfig, options: RuntimeOptions = {}): Promise<PipelineRuntime> {
   const mode = options.routerMode ?? config.agent.router.mode;
   const ledger = await Ledger.open(config.paths.database, config.agent.database.driver);
 
-  const sourceRoots = config.sources.sources.filter((source) => source.enabled).map((source) => source.root);
+  // Enabled sources are the processing boundary. Configured-but-disabled L2
+  // roots stay in the undo boundary so an explicitly selected fixture/cache
+  // observation can always be restored to its original path; the pipeline
+  // still refuses to route files out of a disabled source.
+  const sourceRoots = config.sources.sources
+    .filter((source) => source.enabled || source.kind === "l2")
+    .map((source) => source.root);
   const executor = new FileExecutor({
     ledger,
     allowedRoots: config.agent.sandbox.allowedRoots,
@@ -58,22 +73,31 @@ export async function createRuntime(config: LoadedConfig, options: RuntimeOption
     trashDirName: config.agent.sandbox.trashDir,
   });
 
-  const extractor = new ExtractorClient(config.agent.extraction);
+  const poolConcurrency =
+    config.agent.extraction.concurrency ?? config.agent.router.pi.concurrency ?? 2;
+  const sidecarPool = new PythonSidecarPool(config.agent.extraction, {
+    maxWorkers: poolConcurrency,
+  });
+  const extractor = new ExtractorClient(config.agent.extraction, sidecarPool);
+
+  const workspaceRoot = path.join(config.agent.sandbox.root, config.agent.sandbox.workspaceDir);
   const router: SemanticRouter =
     mode === "pi"
       ? new PiRuntimeHost(config.agent.router.pi, {
           cwd: config.repoRoot,
-          roots: uniquePaths([
-            config.agent.sandbox.root,
-            ...config.agent.sandbox.allowedRoots,
-            ...sourceRoots,
-          ]),
+          roots: uniquePaths([workspaceRoot]),
+          sidecarPool,
+          searchLedger: (query) => ledger.searchArchivedRecords(query),
         })
       : new MockRouter();
   const learning = new LearningService(config, ledger);
   const evolution = new RuleEvolutionService(config, ledger);
-  const context = new ContextAssembler(config, ledger, (profile) => learning.recall(profile));
+  const context = new ContextAssembler(config, ledger, (profile, sourcePolicy) =>
+    learning.recall(profile, sourcePolicy?.id),
+  );
   const review = new ReviewService({ config, ledger, executor, learning });
+  const reconciler = new VaultReconciler({ config, ledger, learning, executor });
+  const cache = new CacheGovernanceService({ config, ledger });
 
   const pipeline = new FilePipeline({
     config,
@@ -91,14 +115,19 @@ export async function createRuntime(config: LoadedConfig, options: RuntimeOption
     ledger,
     executor,
     extractor,
+    sidecarPool,
     router,
     learning,
     evolution,
     context,
     review,
+    reconciler,
+    cache,
     pipeline,
     close: async () => {
       await router.close?.();
+      await extractor.close();
+      await sidecarPool.close();
       ledger.close();
     },
   };

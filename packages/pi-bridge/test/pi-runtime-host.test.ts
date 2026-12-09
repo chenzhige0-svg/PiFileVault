@@ -159,10 +159,14 @@ describe("PiRuntimeHost", () => {
   it("runs one fresh session per file and accumulates token usage", async () => {
     const { factory, sessions } = factoryFor(() => new FakeSession({ text: validText() }));
     const host = new PiRuntimeHost(config(), { cwd: "C:\\repo", createSession: factory });
+    expect(host.supportsTools).toBe(false);
     try {
       const plan = await host.classify(input());
       expect(plan.targetDir).toBe("Workspace/Documents/PDF");
       expect(plan.router).toBe("pi");
+      expect(plan.tier).toBe(2);
+      expect(plan.metrics?.totalTokens).toBe(12);
+      expect(plan.metrics?.costUsd).toBeCloseTo(0.001);
       expect(sessions).toHaveLength(1);
       expect(sessions[0]?.disposed).toBe(true);
 

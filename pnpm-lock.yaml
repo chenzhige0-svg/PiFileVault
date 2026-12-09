@@ -204,6 +204,15 @@ importers:
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7)
 
+  packages/api-contract:
+    dependencies:
+      '@pifv/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/cli:
     dependencies:
       '@earendil-works/pi-coding-agent':
@@ -264,6 +273,45 @@ importers:
       '@pifv/shared':
         specifier: workspace:*
         version: link:../shared
+      '@pifv/watcher':
+        specifier: workspace:*
+        version: link:../watcher
+
+  packages/server:
+    dependencies:
+      '@earendil-works/pi-coding-agent':
+        specifier: 1.8.0
+        version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7)
+      '@hono/node-server':
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.24)
+      '@pifv/api-contract':
+        specifier: workspace:*
+        version: link:../api-contract
+      '@pifv/fs-guard':
+        specifier: workspace:*
+        version: link:../fs-guard
+      '@pifv/pi-bridge':
+        specifier: workspace:*
+        version: link:../pi-bridge
+      '@pifv/pi-file-tools':
+        specifier: workspace:*
+        version: link:../../extensions/pi-file-tools
+      '@pifv/pipeline':
+        specifier: workspace:*
+        version: link:../pipeline
+      '@pifv/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@pifv/watcher':
+        specifier: workspace:*
+        version: link:../watcher
+      hono:
+        specifier: ^4.13.24
+        version: 4.13.24
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/shared:
     dependencies:
@@ -614,6 +662,12 @@ packages:
     peerDependenciesMeta:
       '@modelcontextprotocol/sdk':
         optional: true
+
+  '@hono/node-server@2.1.11':
+    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      hono: ^4 || ^5.0.0-0
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -1191,6 +1245,10 @@ packages:
 
   highlight.js@10.7.3:
     resolution: {integrity: sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==}
+
+  hono@4.13.24:
+    resolution: {integrity: sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==}
+    engines: {node: '>=16.9.0'}
 
   hosted-git-info@9.0.3:
     resolution: {integrity: sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg==}
@@ -2205,6 +2263,10 @@ snapshots:
       - supports-color
       - utf-8-validate
 
+  '@hono/node-server@2.1.11(hono@4.13.24)':
+    dependencies:
+      hono: 4.13.24
+
   '@humanfs/core@0.19.2':
     dependencies:
       '@humanfs/types': 0.15.0
@@ -2765,6 +2827,8 @@ snapshots:
   has-flag@4.0.0: {}
 
   highlight.js@10.7.3: {}
+
+  hono@4.13.24: {}
 
   hosted-git-info@9.0.3:
     dependencies:

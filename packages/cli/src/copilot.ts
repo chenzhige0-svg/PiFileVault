@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +10,8 @@ export interface CopilotOptions {
   /** One-shot pi print mode prompt; omitted means an interactive session. */
   print?: string;
   approve: boolean;
+  /** Unlock full repository edits (`PIFV_GUARD_STRICT=0`); defaults to safe mode. */
+  dev?: boolean;
   /** Additional pi arguments, forwarded verbatim. */
   piArgs?: string[];
   /** Extra `--skill` paths on top of extensions/skills. */
@@ -22,14 +24,6 @@ export interface CopilotLaunch {
   cwd: string;
   env: NodeJS.ProcessEnv;
   display: string;
-}
-
-function discoverSkills(directory: string): string[] {
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(directory, entry.name, "SKILL.md"))
-    .filter((file) => existsSync(file));
 }
 
 /**
@@ -74,8 +68,11 @@ export function buildCopilotLaunch(options: CopilotOptions): CopilotLaunch {
     );
   }
 
+  // Pass the skills root directory (not a frozen list of SKILL.md files) so
+  // pi's `/reload` re-scans newly scaffolded skills under both --approve and --no-approve.
+  const skillsDir = path.join(config.repoRoot, "extensions", "skills");
   const skills = [
-    ...discoverSkills(path.join(config.repoRoot, "extensions", "skills")),
+    ...(existsSync(skillsDir) ? [skillsDir] : []),
     ...(options.extraSkills ?? []),
   ];
   const pi = config.agent.router.pi;
@@ -104,6 +101,8 @@ export function buildCopilotLaunch(options: CopilotOptions): CopilotLaunch {
     PIFV_DB_PATH: config.paths.database,
     PIFV_ROUTER: config.agent.router.mode,
     PIFV_COPILOT: "1",
+    PIFV_GUARD_STRICT: options.dev ? "0" : "1",
+    PIFV_COPILOT_DEV: options.dev ? "1" : "0",
   };
 
   return {

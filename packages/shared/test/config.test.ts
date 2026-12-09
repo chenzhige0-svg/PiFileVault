@@ -11,7 +11,7 @@ function yamlPath(value: string): string {
 
 async function writeConfig(
   tempDir: string,
-  options: { maxDepth: number; strategy: "move" | "copy" },
+  options: { maxDepth: number; strategy: "move" | "copy" | "lifecycle-archive" },
 ): Promise<string> {
   const configDir = path.join(tempDir, "config");
   const sandboxRoot = path.join(tempDir, "sandbox");
@@ -66,8 +66,38 @@ describe("source depth safety", () => {
       ignoreExtensions: [],
       ignoreNamePatterns: [],
     };
-    expect(SourcePolicySchema.parse({ ...base, kind: "l1" }).maxDepth).toBe(0);
-    expect(SourcePolicySchema.parse({ ...base, kind: "l2", strategy: "copy" }).maxDepth).toBe(3);
+    const l1 = SourcePolicySchema.parse({ ...base, kind: "l1" });
+    const l2 = SourcePolicySchema.parse({
+      ...base,
+      kind: "l2",
+      strategy: "lifecycle-archive",
+    });
+    expect(l1.maxDepth).toBe(0);
+    expect(l1.role).toBe("asset");
+    expect(l1.hardlinkFallback).toBe("fail");
+    expect(l1.cacheGovernance).toBeUndefined();
+    const custom = SourcePolicySchema.parse({
+      ...base,
+      kind: "l1",
+      cacheGovernance: {
+        bloatWarnThresholdMb: 16,
+        coldCacheDays: 7,
+        softDeleteObservationDays: 2,
+      },
+    });
+    expect(custom.cacheGovernance).toMatchObject({
+      bloatWarnThresholdMb: 16,
+      coldCacheDays: 7,
+      softDeleteObservationDays: 2,
+    });
+    expect(l2.maxDepth).toBe(3);
+    expect(l2.role).toBe("mixed");
+    expect(l2.lifecycle).toEqual({ minAgeDays: 30, archiveStrategy: "copy" });
+  });
+
+  it("rejects lifecycle-archive on an L1 inbox", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "lifecycle-archive" });
+    await expect(loadProjectConfig({ configDir })).rejects.toThrow(/lifecycle-archive is an L2/);
   });
 
   it("rejects an L1 move source that would recurse into folders", async () => {
@@ -90,6 +120,29 @@ describe("source depth safety", () => {
       requireConfirmationForNewDirs: true,
     });
     expect(config.agent.directoryGovernance.topLevelAllowlist).toContain("Documents");
+    expect(config.agent.cacheGovernance).toMatchObject({
+      enabled: true,
+      coldAfterDays: 30,
+      hotWindowDays: 7,
+      observationDays: 7,
+      bloatThresholdBytes: 512 * 1024 * 1024,
+      observationDir: "cache-observation",
+    });
+    expect(config.agent.cacheGovernance.stagingSubtypes).toContain("thumbnails");
+    expect(config.agent.cacheGovernance.stagingSubtypes).not.toContain("documents");
+  });
+
+  it("rejects an invalid cache protection regex", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    const agentFile = path.join(configDir, "agent.yaml");
+    const existing = await readFile(agentFile, "utf8");
+    await writeFile(
+      agentFile,
+      `${existing}\ncacheGovernance:\n  protectedPathPatterns:\n    - "[unterminated"\n`,
+      "utf8",
+    );
+
+    await expect(loadProjectConfig({ configDir })).rejects.toThrow(/protectedPathPatterns/);
   });
 
   it("rejects an invalid top-level allowlist entry", async () => {
@@ -135,5 +188,67 @@ describe("source depth safety", () => {
         category: "Finance",
       }),
     ).rejects.toBeInstanceOf(ConfigError);
+  });
+
+  it("applies the cloud-drive lifecycle default when strategy is omitted", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    await writeFile(
+      path.join(configDir, "sources.yaml"),
+      `sources:
+  - id: cloud
+    kind: l2
+    adapter: cloud-drive
+    root: '${yamlPath(path.join(tempDir, "cloud"))}'
+`,
+      "utf8",
+    );
+
+    const config = await loadProjectConfig({ configDir });
+    expect(config.sources.sources[0]).toMatchObject({
+      strategy: "lifecycle-archive",
+      role: "asset",
+      maxDepth: 6,
+      lifecycle: { minAgeDays: 30, archiveStrategy: "copy" },
+    });
+  });
+
+  it("rejects a knowledge-vault source that tries to copy instead of index-only", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    await writeFile(
+      path.join(configDir, "sources.yaml"),
+      `sources:
+  - id: vault
+    kind: l2
+    adapter: knowledge-vault
+    role: asset
+    root: '${yamlPath(path.join(tempDir, "vault"))}'
+    strategy: copy
+`,
+      "utf8",
+    );
+
+    await expect(loadProjectConfig({ configDir })).rejects.toThrow(
+      /knowledge-vault.*forces strategy "index-only"/,
+    );
+  });
+
+  it("rejects a cache-store source that is configured as an asset archive", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    await writeFile(
+      path.join(configDir, "sources.yaml"),
+      `sources:
+  - id: cache
+    kind: l2
+    adapter: cache-store
+    role: asset
+    root: '${yamlPath(path.join(tempDir, "cache"))}'
+    strategy: index-only
+`,
+      "utf8",
+    );
+
+    await expect(loadProjectConfig({ configDir })).rejects.toThrow(
+      /cache-store sources are audit-only/,
+    );
   });
 });

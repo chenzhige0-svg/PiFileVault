@@ -60,6 +60,18 @@ watcher:
     - .partial
     - .filepart
     - .opdownload
+    - .!ut
+    - .aria2
+    - .xltd
+    - .xltd.cfg
+    - .td
+    - .td.cfg
+    - .baiduyun.p.downloading
+    - .downloading
+    - .!qb
+    - .bc!
+    - .fdmdownload
+    - .idm
 
 database:
   # auto -> try better-sqlite3, then fall back to node:sqlite.
@@ -125,3 +137,45 @@ learning:
   enabled: true
   feedbackRecallLimit: 5
   promotionThreshold: 2
+
+cacheGovernance:
+  # L2 cache audit and reversible cleanup. Files are never deleted in place:
+  # cold candidates move to _Trash/cache-observation/<txId>/ and can be restored
+  # with `pifv undo <txId>` until the user explicitly releases them.
+  enabled: true
+  coldAfterDays: 30
+  hotWindowDays: 7
+  observationDays: 7
+  # One subtype totaling more than this is reported as bloated.
+  bloatThresholdBytes: 536870912
+  # Safety cap for one audit pass.
+  maxScanFiles: 250000
+  maxStageFiles: 5000
+  # Unknown/document caches are report-only. Only these subtypes may be staged.
+  stagingSubtypes:
+    - thumbnails
+    - avatars
+    - media-cache
+    - update-leftovers
+    - logs
+  protectedExtensions:
+    - .db
+    - .db-shm
+    - .db-wal
+    - .sqlite
+    - .sqlite3
+    - .ldb
+    - .sst
+    - .ini
+    - .lock
+    - .dll
+    - .sys
+    - .drv
+    - .plist
+    - .reg
+  protectedNamePatterns:
+    - '^(?:config|settings|account|accounts|session|credential|secret|token|cookies?|login data|web data|preferences|local state)(?:[. _-]|$)'
+  protectedPathPatterns:
+    - '(?:^|[\\/])(?:config|settings|accounts?|credentials?|secrets?)(?:[\\/]|$)'
+    - '(?:^|[\\/])(?:\.git|\.svn)(?:[\\/]|$)'
+  observationDir: cache-observation

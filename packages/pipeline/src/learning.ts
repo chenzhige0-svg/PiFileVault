@@ -1,4 +1,5 @@
 import {
+  AMBIGUOUS_FEEDBACK_EXTENSIONS,
   ConfigError,
   appendProposedRule,
   categoryFromTargetDir,
@@ -45,18 +46,25 @@ export class LearningService {
   }
 
   /** Few-shot corrections injected into the Tier-2 router input. */
-  recall(profile: FileProfile): FeedbackEvent[] {
+  recall(profile: FileProfile, sourceId?: string): FeedbackEvent[] {
     if (!this.enabled) return [];
     return this.ledger.recallFeedback(
-      { name: profile.name, ext: profile.ext, mime: profile.mime, path: profile.path },
+      {
+        name: profile.name,
+        ext: profile.ext,
+        mime: profile.mime,
+        path: profile.path,
+        ...(profile.textPreview ? { textPreview: profile.textPreview } : {}),
+        ...(sourceId ? { sourceId } : {}),
+      },
       this.config.agent.learning.feedbackRecallLimit,
     );
   }
 
   /**
-   * Promotes every preference that reached the configured threshold. The
-   * preference row is marked even when a proposal with that id already exists,
-   * so a missing proposal file does not trigger the same write every run.
+   * Promotes every preference that reached the configured threshold.
+   * Unpromotable broad preferences are marked evaluated at their current
+   * sampleCount so repeated runs do not re-scan them until more samples arrive.
    */
   async promote(): Promise<PromotedRule[]> {
     if (!this.enabled) return [];
@@ -71,13 +79,21 @@ export class LearningService {
       }
 
       const samples = this.ledger.listFeedbackSamples(preference, 20);
-      if (samples.length < threshold) continue;
+      if (samples.length < threshold) {
+        this.ledger.markPreferenceEvaluated(preference.signature, preference.sampleCount);
+        continue;
+      }
 
       const namePattern = deriveNamePattern(samples.map((sample) => sample.fileName));
       const extensions = preference.fileExt ? [preference.fileExt] : [];
       const mimePrefixes =
         preference.mime && preference.mime !== "application/octet-stream" ? [preference.mime] : [];
-      if (extensions.length === 0 && !namePattern && mimePrefixes.length === 0) {
+      const onlyAmbiguousExt =
+        !namePattern &&
+        extensions.length > 0 &&
+        extensions.every((ext) => AMBIGUOUS_FEEDBACK_EXTENSIONS.has(ext.toLowerCase()));
+      if ((extensions.length === 0 && !namePattern && mimePrefixes.length === 0) || onlyAmbiguousExt) {
+        this.ledger.markPreferenceEvaluated(preference.signature, preference.sampleCount);
         continue;
       }
 

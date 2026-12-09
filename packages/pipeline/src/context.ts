@@ -51,6 +51,9 @@ export interface PifvSourceDigest {
   kind: "l1" | "l2";
   adapter: string;
   strategy: SourcePolicy["strategy"];
+  role: SourcePolicy["role"];
+  software?: string;
+  lifecycle?: SourcePolicy["lifecycle"];
   root: string;
   enabled: boolean;
 }
@@ -197,6 +200,9 @@ function sourceDigest(source: SourcePolicy): PifvSourceDigest {
     kind: source.kind,
     adapter: source.adapter,
     strategy: source.strategy,
+    role: source.role,
+    ...(source.software ? { software: source.software } : {}),
+    ...(source.lifecycle ? { lifecycle: source.lifecycle } : {}),
     root: source.root,
     enabled: source.enabled,
   };
@@ -209,6 +215,17 @@ function routerSourcePolicy(source: SourcePolicy): RouterSourcePolicy {
     adapter: source.adapter,
     strategy: source.strategy,
     root: source.root,
+    role: source.role,
+    ...(source.software ? { software: source.software } : {}),
+    ...(source.lifecycle
+      ? {
+          lifecycle: {
+            minAgeDays: source.lifecycle.minAgeDays,
+            archiveStrategy: source.lifecycle.archiveStrategy,
+          },
+        }
+      : {}),
+    ...(source.hardlinkFallback ? { hardlinkFallback: source.hardlinkFallback } : {}),
   };
 }
 
@@ -262,21 +279,27 @@ function formatPreferences(preferences: readonly PreferenceRecord[]): string {
 export class ContextAssembler {
   private readonly config: LoadedConfig;
   private readonly ledger: Ledger;
-  private readonly recallFeedback: (profile: FileProfile) => FeedbackEvent[];
+  private readonly recallFeedback: (profile: FileProfile, sourcePolicy?: SourcePolicy) => FeedbackEvent[];
 
   constructor(
     config: LoadedConfig,
     ledger: Ledger,
-    recallFeedback?: (profile: FileProfile) => FeedbackEvent[],
+    recallFeedback?: (profile: FileProfile, sourcePolicy?: SourcePolicy) => FeedbackEvent[],
   ) {
     this.config = config;
     this.ledger = ledger;
     this.recallFeedback =
       recallFeedback ??
-      ((profile) =>
+      ((profile, sourcePolicy) =>
         config.agent.learning.enabled
           ? ledger.recallFeedback(
-              { name: profile.name, ext: profile.ext, mime: profile.mime, path: profile.path },
+              {
+                name: profile.name,
+                ext: profile.ext,
+                mime: profile.mime,
+                path: profile.path,
+                ...(sourcePolicy ? { sourceId: sourcePolicy.id } : {}),
+              },
               config.agent.learning.feedbackRecallLimit,
             )
           : []);
@@ -369,6 +392,35 @@ export class ContextAssembler {
   }
 
   /**
+   * Refreshes only the keyword-matched correction memory on top of an already-
+   * collected structural snapshot, avoiding a full filesystem rescan per prompt.
+   */
+  withKeywordCorrections(
+    snapshot: PifvContextSnapshot,
+    keyword: string | undefined,
+    maxCorrections = 12,
+  ): PifvContextSnapshot {
+    const bounded = Math.max(1, Math.min(maxCorrections, 20));
+    const recentCorrections = this.ledger.recallFeedback({}, bounded);
+    const matchedCorrections = keyword
+      ? this.ledger.recallFeedback({ keyword }, bounded)
+      : [];
+    const seenCorrections = new Set(matchedCorrections.map((entry) => entry.id));
+    const corrections = [
+      ...matchedCorrections,
+      ...recentCorrections.filter((entry) => !seenCorrections.has(entry.id)),
+    ].slice(0, bounded);
+    return {
+      ...snapshot,
+      corrections,
+      preferences: this.ledger.listPreferences(8),
+      rules: this.config.rules.rules.map(ruleDigest),
+      sources: this.config.sources.sources.map(sourceDigest),
+      taxonomy: this.config.taxonomy,
+    };
+  }
+
+  /**
    * Builds the Tier-2 RouterInput from the same snapshot inputs. The returned
    * directory map is also handed to the directory-governance gate, so routing
    * and validation cannot disagree about which directories exist.
@@ -382,7 +434,7 @@ export class ContextAssembler {
       maxSamples: options.maxDirectorySamples ?? 3,
     });
 
-    const feedback = this.recallFeedback(profile);
+    const feedback = this.recallFeedback(profile, sourcePolicy);
 
     const input: RouterInput = {
       profile,
@@ -420,7 +472,10 @@ export class ContextAssembler {
       return `- ${rule.enabled ? "[on]" : "[off]"} ${rule.id}: ${rule.category} -> ${rule.targetDir}  ${formatMatchers(rule)}`;
     });
     const sourceLines = snapshot.sources.map((source) => {
-      return `- ${source.enabled ? "[on]" : "[off]"} ${source.id} (${source.kind}/${source.adapter}, ${source.strategy}) -> ${source.root}`;
+      const lifecycle = source.lifecycle
+        ? ` lifecycle=${source.lifecycle.archiveStrategy}@${source.lifecycle.minAgeDays}d`
+        : "";
+      return `- ${source.enabled ? "[on]" : "[off]"} ${source.id} (${source.kind}/${source.adapter}, ${source.role}, ${source.strategy}${lifecycle}) -> ${source.root}`;
     });
     const correctionLines = snapshot.corrections.slice(0, maxCorrections).map(formatCorrection);
     const preferenceText = formatPreferences(snapshot.preferences.slice(0, maxPreferences));

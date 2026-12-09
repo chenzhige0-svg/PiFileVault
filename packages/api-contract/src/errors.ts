@@ -1,0 +1,82 @@
+import { z } from "zod";
+
+export const API_ERROR_CODES = [
+  // HTTP / Auth / Security
+  "UNAUTHORIZED",
+  "INVALID_TOKEN",
+  "INVALID_TICKET",
+  "FORBIDDEN_ORIGIN",
+  "FORBIDDEN_HOST",
+  "FORBIDDEN_CONFIG_FIELD",
+  "BAD_REQUEST",
+  "VALIDATION_ERROR",
+  "NOT_FOUND",
+  "CONFLICT",
+  "PAYLOAD_TOO_LARGE",
+  "METHOD_NOT_ALLOWED",
+  "INTERNAL_ERROR",
+
+  // Config & Rules
+  "CONFIG_INVALID",
+  "PROTECTED_CONFIG_FIELD",
+  "SOURCE_EXISTS",
+  "SOURCE_NOT_FOUND",
+  "RULE_EXISTS",
+  "RULE_NOT_FOUND",
+
+  // FsGuard
+  "INVALID_PATH",
+  "PATH_OUTSIDE_SANDBOX",
+  "SOURCE_CHANGED",
+  "NOT_A_FILE",
+  "DEST_EXISTS",
+  "HASH_MISMATCH",
+  "FILE_LOCKED",
+  "TX_NOT_FOUND",
+  "TX_ALREADY_UNDONE",
+  "TX_NOT_UNDOABLE",
+  "NOT_REVIEW_TX",
+  "REVIEW_ALREADY_RESOLVED",
+  "REVIEW_NOT_PENDING",
+  "NO_SUGGESTED_TARGET",
+  "NO_LAST_TX",
+  "OP_FAILED",
+  "CACHE_OBSERVATION_NOT_FOUND",
+  "CACHE_OBSERVATION_NOT_DUE",
+  "CACHE_OBSERVATION_CONFIRM_REQUIRED",
+  "CACHE_OBSERVATION_NOT_ACTIVE",
+  "UNSAFE_SANDBOX_ROOT",
+
+  // Pipeline / Plans / Jobs / Watcher / Skills / Copilot
+  "PLAN_NOT_FOUND",
+  "PLAN_ALREADY_APPLIED",
+  "PLAN_ITEM_NOT_FOUND",
+  "PLAN_ITEM_ALREADY_APPLIED",
+  "INVALID_TARGET_DIR",
+  "GOVERNANCE_REJECTED",
+  "INVALID_TARGET_NAME",
+  "EXTENSION_MISMATCH",
+  "JOB_NOT_FOUND",
+  "JOB_NOT_CANCELLABLE",
+  "SKILL_INVALID",
+  "ROUTER_ERROR",
+  "ROUTER_TIMEOUT",
+  "WATCHER_ALREADY_RUNNING",
+  "WATCHER_NOT_RUNNING",
+  "NO_ENABLED_SOURCES",
+  "COPILOT_SESSION_NOT_FOUND",
+  "COPILOT_BUSY",
+  "COPILOT_APPROVAL_NOT_FOUND",
+  "COPILOT_NOT_WAITING",
+] as const;
+
+export const ApiErrorCodeSchema = z.enum(API_ERROR_CODES);
+export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
+
+export const ApiErrorDetailSchema = z.object({
+  code: ApiErrorCodeSchema,
+  message: z.string(),
+  details: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type ApiErrorDetail = z.infer<typeof ApiErrorDetailSchema>;

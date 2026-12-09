@@ -9,17 +9,9 @@
 import path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { RouterMode } from "@pifv/shared";
 import {
-  categoryFromTargetDir,
-  isSafeRelativePath,
-  joinUnderRoot,
-  type RouterMode,
-} from "@pifv/shared";
-import {
-  evaluateDirectoryTarget,
-  isInsideWorkspaceDir,
-  listExistingDirs,
-  normalizeTargetDir,
+  overrideStoredPlanItem,
   type PifvContextSnapshot,
   type PipelineRuntime,
 } from "@pifv/pipeline";
@@ -40,6 +32,7 @@ const MUTATING_TOOLS = new Set([
   "override_plan",
   "propose_rule",
   "promote_rules",
+  "stage_cache_cleanup",
 ]);
 
 export interface L3ToolResult {
@@ -77,10 +70,19 @@ const ReviewListSchema = Type.Object({
 type ReviewListArgs = Static<typeof ReviewListSchema>;
 
 const ResolveReviewSchema = Type.Object({
-  txId: Type.String({ minLength: 1, description: "Review transaction id from review_list" }),
+  txId: Type.Optional(Type.String({ minLength: 1, description: "Review transaction id from review_list" })),
+  suggestedDir: Type.Optional(
+    Type.String({ minLength: 1, description: "Batch-approve all pending items sharing this suggestedDir" }),
+  ),
   approve: Type.Optional(Type.Boolean({ description: "Accept the router's suggested directory" })),
   toDir: Type.Optional(
     Type.String({ minLength: 1, description: "Workspace/... relative directory chosen by the user" }),
+  ),
+  targetName: Type.Optional(
+    Type.String({ minLength: 1, maxLength: 200, description: "Optional destination filename (preserving original extension)" }),
+  ),
+  restoreName: Type.Optional(
+    Type.Boolean({ description: "Keep or restore originalName when moving out of _Review" }),
   ),
   reason: Type.Optional(Type.String({ maxLength: 500, description: "Why this destination is correct" })),
 });
@@ -122,21 +124,6 @@ function setFooterStatus(ctx: ExtensionContext, value: string | undefined): void
   }
 }
 
-function samePath(left: string, right: string): boolean {
-  const a = path.resolve(left);
-  const b = path.resolve(right);
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
-function safeTargetName(requested: string | undefined, fallback: string): string | undefined {
-  const raw = (requested ?? fallback).trim();
-  const normalized = raw.replace(/\\/g, "/");
-  if (normalized.includes("/") || normalized === "." || normalized === "..") return undefined;
-  if (/[<>:"/\\|?*\u0000-\u001f]/.test(normalized)) return undefined;
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(normalized)) return undefined;
-  return normalized;
-}
-
 function formatCorrection(entry: {
   kind: string;
   fileName: string;
@@ -166,6 +153,7 @@ export function registerL3Context(pi: ExtensionAPI, deps: L3ContextDeps): L3Cont
 
 export class L3ContextManager {
   private readonly deps: L3ContextDeps;
+  private structuralCache?: { at: number; snapshot: PifvContextSnapshot };
   private cache?: ContextBundle;
 
   constructor(deps: L3ContextDeps) {
@@ -246,8 +234,9 @@ export class L3ContextManager {
           const lines = items.map((item) => {
             const confidence = item.confidence !== undefined ? ` confidence=${item.confidence.toFixed(2)}` : "";
             const suggestion = item.suggestedDir ? ` suggested=${item.suggestedDir}` : " suggested=(none)";
+            const renameHint = item.suggestedName ? ` suggestedName=${item.suggestedName}` : "";
             const notes = item.notes ? `\n   reasons: ${item.notes}` : "";
-            return `${item.txId}  ${item.originalName}${item.exists ? "" : "  (missing!)"}${suggestion}${confidence}${notes}`;
+            return `${item.txId}  ${item.originalName}${item.exists ? "" : "  (missing!)"}${suggestion}${renameHint}${confidence}${notes}`;
           });
           return deps.text(`${items.length} pending review item(s):\n${lines.join("\n")}`);
         } catch (error) {
@@ -260,9 +249,41 @@ export class L3ContextManager {
       name: "resolve_review",
       label: "Resolve a PiFileVault _Review item",
       description:
-        "Move one _Review file to the router's suggested directory (approve) or a user-chosen Workspace/... directory, after interactive confirmation. Records a review_resolve/manual_move correction.",
+        "Move one _Review item (or batch-approve items matching suggestedDir) to the router's suggested directory (approve) or a user-chosen Workspace/... directory, after interactive confirmation. Records a review_resolve/manual_move correction.",
       parameters: ResolveReviewSchema,
       execute: async (_toolCallId, params: ResolveReviewArgs, _signal, _onUpdate, ctx) => {
+        if (!params.txId && !params.suggestedDir) {
+          return deps.text("Pass txId or suggestedDir.");
+        }
+        if (params.suggestedDir) {
+          if (!ctx.hasUI) {
+            return deps.text("No interactive confirmation is available; batch review items were not changed.");
+          }
+          try {
+            const runtime = await deps.runtimeFor("mock");
+            const confirmed = await ctx.ui.confirm(
+              "Batch approve PiFileVault _Review items?",
+              `Approve all pending items suggested for: ${params.suggestedDir}`,
+            );
+            if (!confirmed) return deps.text("Cancelled. No review items were changed.");
+            const batch = await runtime.review.approveBySuggestedDir(params.suggestedDir, {
+              ...(params.toDir ? { toDir: params.toDir } : {}),
+              ...(params.targetName ? { targetName: params.targetName } : {}),
+              ...(params.restoreName ? { restoreName: true } : {}),
+              ...(params.reason ? { reason: params.reason } : {}),
+            });
+            this.invalidate();
+            await this.refreshStatus(ctx, true);
+            const lines = [
+              `Batch resolved ${batch.resolved.length}/${batch.matched} item(s) -> ${batch.suggestedDir}`,
+              ...batch.resolved.map((r) => `- ${r.originalTxId} -> ${r.targetPath}`),
+              ...batch.failures.map((f) => `! ${f.txId}: ${f.error}`),
+            ];
+            return deps.text(lines.join("\n"));
+          } catch (error) {
+            return deps.text(`Batch review resolution failed: ${deps.errorText(error)}`);
+          }
+        }
         if (Boolean(params.approve) === Boolean(params.toDir)) {
           return deps.text("Pass exactly one of approve or toDir.");
         }
@@ -277,9 +298,11 @@ export class L3ContextManager {
             `${params.txId}\nDestination: ${target}\nThis moves a real file out of _Review.`,
           );
           if (!confirmed) return deps.text("Cancelled. The review item was not changed.");
-          const result = await runtime.review.resolve(params.txId, {
+          const result = await runtime.review.resolve(params.txId!, {
             ...(params.toDir ? { toDir: params.toDir } : {}),
             ...(params.approve ? { approve: true } : {}),
+            ...(params.targetName ? { targetName: params.targetName } : {}),
+            ...(params.restoreName ? { restoreName: true } : {}),
             ...(params.reason ? { reason: params.reason } : {}),
           });
           this.invalidate();
@@ -309,102 +332,30 @@ export class L3ContextManager {
       parameters: OverridePlanSchema,
       execute: async (_toolCallId, params: OverridePlanArgs, _signal, _onUpdate, ctx) => {
         try {
-          const plan = deps.planStore.get(params.planId);
-          if (!plan) {
-            return deps.text(`Unknown or expired plan ${params.planId}. Run plan_batch again.`);
-          }
-          if (plan.applied) return deps.text(`Plan ${plan.id} was already applied.`);
-          const resolved = deps.resolveInputPath(params.sourcePath, ctx.cwd);
-          const entry = plan.files.find((file) => samePath(file.sourcePath, resolved));
-          if (!entry) {
-            return deps.text(`Plan ${plan.id} has no entry for ${resolved}.`);
-          }
-          if (entry.appliedTxId) {
-            return deps.text(`Entry ${entry.sourcePath} was already applied; undo it instead.`);
-          }
-
           const runtime = await deps.runtimeFor("mock");
-          const workspaceDir = runtime.config.agent.sandbox.workspaceDir;
-          const requested = normalizeTargetDir(params.targetDir);
-          if (!isSafeRelativePath(requested) || !isInsideWorkspaceDir(requested, workspaceDir)) {
-            return deps.text(`Override target must be a safe path under ${workspaceDir}/: ${params.targetDir}`);
-          }
-
-          const directoryMap = await listExistingDirs(runtime.config.agent.sandbox.root, {
-            workspaceDir,
-            maxDepth: runtime.config.agent.directoryGovernance.maxDepth,
-            maxSamples: 3,
-          });
-          const governance = evaluateDirectoryTarget({
-            targetDir: requested,
-            workspaceDir,
-            existingDirs: directoryMap,
-            confidence: 1,
-            policy: runtime.config.agent.directoryGovernance,
-            modelClaimedNewDir: true,
-          });
-          // A blocked new directory may still be safe structurally; in that
-          // case the explicit user override is the missing confirmation.
-          if (!governance.allowed && !governance.suggestedNewDir) {
-            return deps.text(
-              `Override rejected by directory governance:\n${governance.reasons.join("\n")}`,
-            );
-          }
-          const targetDir = governance.suggestedNewDir ?? governance.targetDir;
-          const originalExt = path.extname(entry.profile.name).toLowerCase();
-          const targetName = safeTargetName(params.targetName, path.basename(entry.targetPath));
-          if (!targetName) {
-            return deps.text(`Invalid targetName: ${params.targetName ?? path.basename(entry.targetPath)}`);
-          }
-          if (originalExt && path.extname(targetName).toLowerCase() !== originalExt) {
-            return deps.text(`targetName must keep the original extension ${originalExt}.`);
-          }
-
-          const targetPath = joinUnderRoot(
-            runtime.config.agent.sandbox.root,
-            `${targetDir}/${targetName}`,
-          );
-          const previousDir = entry.plan.targetDir;
-          const previousPath = entry.targetPath;
-          const { ruleId: _ruleId, suggestedNewDir: _suggestedNewDir, ...basePlan } = entry.plan;
-          entry.targetPath = targetPath;
-          entry.plan = {
-            ...basePlan,
-            targetDir,
-            targetName,
-            category: categoryFromTargetDir(targetDir),
-            confidence: 1,
-            review: false,
-            isNewDir: governance.isNewDir,
-            reasons: [...entry.plan.reasons, `User override: ${params.reason}`],
-          };
-
-          const feedback = runtime.ledger.recordFeedback({
-            kind: "override",
-            fileName: entry.profile.name,
-            fileExt: entry.profile.ext,
-            mime: entry.profile.mime,
-            size: entry.profile.size,
-            sha256: entry.profile.sha256,
-            predictedDir: previousDir,
-            predictedPath: previousPath,
-            correctedDir: targetDir,
-            correctedPath: targetPath,
-            category: categoryFromTargetDir(targetDir),
-            tags: entry.plan.tags,
-            summary: entry.profile.textPreview.slice(0, 500),
+          const resolved = deps.resolveInputPath(params.sourcePath, ctx.cwd);
+          const result = await overrideStoredPlanItem({
+            planStore: deps.planStore,
+            planId: params.planId,
+            sourcePath: resolved,
+            targetDir: params.targetDir,
+            ...(params.targetName !== undefined ? { targetName: params.targetName } : {}),
             reason: params.reason,
+            runtime,
           });
+          if (!result.ok) {
+            return deps.text(result.message);
+          }
 
           this.invalidate();
           await this.refreshStatus(ctx, true);
           return deps.text(
             [
-              `Overrode ${entry.sourcePath}`,
-              `${previousPath}`,
-              `-> ${targetPath}`,
-              `Recorded [override] correction${feedback.id ? ` #${feedback.id}` : ""}.`,
-              `Plan ${plan.id} is still staged; call apply_plan after the user confirms.`,
+              `Overrode ${result.entry.sourcePath}`,
+              `${result.previousPath}`,
+              `-> ${result.entry.targetPath}`,
+              `Recorded [override] correction${result.feedback.id ? ` #${result.feedback.id}` : ""}.`,
+              `Plan ${result.plan.id} is still staged; call apply_plan after the user confirms.`,
             ].join("\n"),
           );
         } catch (error) {
@@ -416,6 +367,7 @@ export class L3ContextManager {
 
   invalidate(): void {
     this.cache = undefined;
+    this.structuralCache = undefined;
   }
 
   async refreshStatus(ctx: ExtensionContext, force = false): Promise<void> {
@@ -429,25 +381,33 @@ export class L3ContextManager {
   }
 
   private async bundle(force = false, keyword?: string): Promise<ContextBundle> {
+    const now = Date.now();
     if (
       !force &&
       this.cache &&
       this.cache.keyword === keyword &&
-      Date.now() - this.cache.at < CONTEXT_TTL_MS
+      now - this.cache.at < CONTEXT_TTL_MS
     ) {
       return this.cache;
     }
     const runtime = await this.deps.runtimeFor("mock");
-    const snapshot = await runtime.context.snapshot({
-      maxReviewItems: 12,
-      maxCorrections: 12,
-      maxPreferences: 8,
-      ...(keyword ? { keyword } : {}),
-    });
+    let structural = this.structuralCache;
+    if (force || !structural || now - structural.at >= CONTEXT_TTL_MS) {
+      const fresh = await runtime.context.snapshot({
+        maxReviewItems: 12,
+        maxCorrections: 12,
+        maxPreferences: 8,
+      });
+      structural = { at: Date.now(), snapshot: fresh };
+      this.structuralCache = structural;
+    }
+    const snapshot = keyword
+      ? runtime.context.withKeywordCorrections(structural.snapshot, keyword, 12)
+      : structural.snapshot;
     const system = runtime.context.renderSystemPrompt(snapshot);
     const status = runtime.context.renderStatus(snapshot);
     this.cache = {
-      at: Date.now(),
+      at: structural.at,
       ...(keyword ? { keyword } : {}),
       snapshot,
       system,

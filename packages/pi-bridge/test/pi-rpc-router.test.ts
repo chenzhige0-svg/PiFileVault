@@ -152,6 +152,7 @@ describe("PiRpcRouter", () => {
         newDirConfidenceThreshold: 0.95,
         requireConfirmationForNewDirs: false,
         topLevelAllowlist: ["Documents", "Finance"],
+        synonymGroups: [],
       },
     });
     expect(prompt).toContain("new-directory confidence: 0.95");

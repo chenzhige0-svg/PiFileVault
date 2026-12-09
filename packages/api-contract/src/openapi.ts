@@ -1,0 +1,364 @@
+import { z } from "zod";
+
+import { ApiFailureSchema, ApiSuccessSchema, PaginationSchema } from "./envelope.js";
+import { ApiErrorCodeSchema, ApiErrorDetailSchema } from "./errors.js";
+import {
+  CopilotApprovalRequestSchema,
+  CopilotStreamEventSchema,
+  ServerEventSchema,
+} from "./events.js";
+import {
+  ActionPlanSchema,
+  AgentConfigSchema,
+  CopilotMessageSchema,
+  CopilotSessionSchema,
+  FeedbackEventSchema,
+  FileIndexRowSchema,
+  FilePreviewResponseSchema,
+  FileProfileSchema,
+  JobRecordSchema,
+  PipelineResultSchema,
+  PreferenceRecordSchema,
+  ReviewItemSchema,
+  RuleConfigSchema,
+  SourcePolicyOutputSchema,
+  SourceSummarySchema,
+  StoredPlanSchema,
+  TaskQueueEntrySchema,
+  TransactionRecordSchema,
+  VaultTreeNodeSchema,
+} from "./models.js";
+import { API_ROUTES, type RouteContract } from "./routes.js";
+
+export type OpenApiSchemaObject = Record<string, unknown>;
+
+export interface OpenApiDocument {
+  openapi: "3.1.0";
+  jsonSchemaDialect: string;
+  info: {
+    title: string;
+    version: string;
+    description: string;
+  };
+  servers: Array<{
+    url: string;
+    description: string;
+  }>;
+  tags: Array<{
+    name: string;
+    description?: string;
+  }>;
+  paths: Record<string, Record<string, unknown>>;
+  components: {
+    securitySchemes: Record<string, unknown>;
+    schemas: Record<string, OpenApiSchemaObject>;
+  };
+}
+
+const NAMED_COMPONENT_SCHEMAS: Record<string, z.ZodTypeAny> = {
+  ApiErrorCode: ApiErrorCodeSchema,
+  ApiErrorDetail: ApiErrorDetailSchema,
+  ApiFailure: ApiFailureSchema,
+  Pagination: PaginationSchema,
+  ServerEvent: ServerEventSchema,
+  CopilotStreamEvent: CopilotStreamEventSchema,
+  CopilotApprovalRequest: CopilotApprovalRequestSchema,
+  CopilotMessage: CopilotMessageSchema,
+  CopilotSession: CopilotSessionSchema,
+  AgentConfig: AgentConfigSchema,
+  SourcePolicy: SourcePolicyOutputSchema,
+  SourceSummary: SourceSummarySchema,
+  RuleConfig: RuleConfigSchema,
+  FileProfile: FileProfileSchema,
+  ActionPlan: ActionPlanSchema,
+  FileIndexRow: FileIndexRowSchema,
+  FilePreviewResponse: FilePreviewResponseSchema,
+  TransactionRecord: TransactionRecordSchema,
+  FeedbackEvent: FeedbackEventSchema,
+  PreferenceRecord: PreferenceRecordSchema,
+  TaskQueueEntry: TaskQueueEntrySchema,
+  PipelineResult: PipelineResultSchema,
+  StoredPlan: StoredPlanSchema,
+  JobRecord: JobRecordSchema,
+  ReviewItem: ReviewItemSchema,
+  VaultTreeNode: VaultTreeNodeSchema,
+};
+
+function sanitizeJsonSchema(
+  node: unknown,
+  definitions: Record<string, OpenApiSchemaObject>,
+  selfName?: string,
+): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => sanitizeJsonSchema(item, definitions, selfName));
+  }
+  if (!node || typeof node !== "object") {
+    return node;
+  }
+
+  const record = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "$schema") continue;
+    if (key === "$defs" || key === "definitions") {
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        for (const [defName, defSchema] of Object.entries(value as Record<string, unknown>)) {
+          definitions[defName] = sanitizeJsonSchema(
+            defSchema,
+            definitions,
+            defName,
+          ) as OpenApiSchemaObject;
+        }
+      }
+      continue;
+    }
+    if (key === "$ref" && typeof value === "string") {
+      if (value === "#" && selfName) {
+        out[key] = `#/components/schemas/${selfName}`;
+      } else if (value.startsWith("#/$defs/")) {
+        out[key] = `#/components/schemas/${value.slice("#/$defs/".length)}`;
+      } else if (value.startsWith("#/definitions/")) {
+        out[key] = `#/components/schemas/${value.slice("#/definitions/".length)}`;
+      } else {
+        out[key] = value;
+      }
+      continue;
+    }
+    out[key] = sanitizeJsonSchema(value, definitions, selfName);
+  }
+
+  return out;
+}
+
+function convertZodSchema(
+  schema: z.ZodTypeAny,
+  io: "input" | "output",
+  definitions: Record<string, OpenApiSchemaObject>,
+  selfName?: string,
+): OpenApiSchemaObject {
+  const raw = z.toJSONSchema(schema, {
+    target: "draft-2020-12",
+    unrepresentable: "any",
+    io,
+  });
+  return sanitizeJsonSchema(raw, definitions, selfName) as OpenApiSchemaObject;
+}
+
+function buildParameters(
+  route: RouteContract,
+  definitions: Record<string, OpenApiSchemaObject>,
+): Array<Record<string, unknown>> {
+  const parameters: Array<Record<string, unknown>> = [];
+
+  if (route.params) {
+    const schemaObj = convertZodSchema(route.params, "input", definitions);
+    const properties = (schemaObj.properties ?? {}) as Record<string, OpenApiSchemaObject>;
+    for (const [name, propSchema] of Object.entries(properties)) {
+      parameters.push({
+        name,
+        in: "path",
+        required: true,
+        schema: propSchema,
+      });
+    }
+  }
+
+  if (route.query) {
+    const schemaObj = convertZodSchema(route.query, "input", definitions);
+    const properties = (schemaObj.properties ?? {}) as Record<string, OpenApiSchemaObject>;
+    const requiredSet = new Set(
+      Array.isArray(schemaObj.required) ? (schemaObj.required as string[]) : [],
+    );
+    for (const [name, propSchema] of Object.entries(properties)) {
+      parameters.push({
+        name,
+        in: "query",
+        required: requiredSet.has(name),
+        schema: propSchema,
+      });
+    }
+  }
+
+  return parameters;
+}
+
+function securityForRoute(auth: RouteContract["auth"]): Array<Record<string, string[]>> {
+  if (auth === "none") return [];
+  if (auth === "bearer-or-ticket") {
+    return [{ bearerAuth: [] }, { streamTicket: [] }];
+  }
+  return [{ bearerAuth: [] }];
+}
+
+function buildResponses(
+  route: RouteContract,
+  definitions: Record<string, OpenApiSchemaObject>,
+): Record<string, unknown> {
+  const successStatus = String(route.responseStatus ?? 200);
+  const responses: Record<string, unknown> = {};
+
+  if (route.responseKind === "sse") {
+    responses[successStatus] = {
+      description: route.summary,
+      content: {
+        "text/event-stream": {
+          schema: {
+            $ref: "#/components/schemas/ServerEvent",
+          },
+        },
+      },
+    };
+  } else if (route.responseKind === "raw-json") {
+    responses[successStatus] = {
+      description: route.summary,
+      content: {
+        "application/json": {
+          schema: { type: "object" },
+        },
+      },
+    };
+  } else if (route.responseKind === "preview") {
+    const envelopeSchema = route.response
+      ? convertZodSchema(ApiSuccessSchema(route.response), "output", definitions)
+      : { type: "object" };
+    responses[successStatus] = {
+      description: route.summary,
+      content: {
+        "application/json": {
+          schema: envelopeSchema,
+        },
+        "application/octet-stream": {
+          schema: {
+            type: "string",
+            format: "binary",
+          },
+        },
+      },
+    };
+  } else if (route.response) {
+    const envelopeSchema = convertZodSchema(ApiSuccessSchema(route.response), "output", definitions);
+    if (route.operationId === "sendCopilotMessage") {
+      responses[successStatus] = {
+        description: route.summary,
+        content: {
+          "application/json": { schema: envelopeSchema },
+          "text/event-stream": {
+            schema: { $ref: "#/components/schemas/CopilotStreamEvent" },
+          },
+        },
+      };
+    } else {
+      responses[successStatus] = {
+        description: route.summary,
+        content: {
+          "application/json": {
+            schema: envelopeSchema,
+          },
+        },
+      };
+    }
+  }
+
+  const failureContent = {
+    "application/json": {
+      schema: {
+        $ref: "#/components/schemas/ApiFailure",
+      },
+    },
+  };
+
+  responses["400"] = { description: "Validation or request error", content: failureContent };
+  if (route.auth !== "none") {
+    responses["401"] = { description: "Authentication failed", content: failureContent };
+    responses["403"] = { description: "Forbidden by security policy", content: failureContent };
+  }
+  responses["404"] = { description: "Resource not found", content: failureContent };
+  responses["500"] = { description: "Internal server error", content: failureContent };
+
+  return responses;
+}
+
+/**
+ * Generates an OpenAPI 3.1.0 document directly from the Zod v4 schemas
+ * using native `z.toJSONSchema()`.
+ */
+export function buildOpenApiDocument(options: { serverUrl?: string } = {}): OpenApiDocument {
+  const componentSchemas: Record<string, OpenApiSchemaObject> = {};
+
+  for (const [name, schema] of Object.entries(NAMED_COMPONENT_SCHEMAS)) {
+    componentSchemas[name] = convertZodSchema(schema, "output", componentSchemas, name);
+  }
+
+  const paths: Record<string, Record<string, unknown>> = {};
+  const tagNames = new Set<string>();
+  const routes: readonly RouteContract[] = API_ROUTES;
+
+  for (const route of routes) {
+    tagNames.add(route.tag);
+    const methodKey = route.method.toLowerCase();
+    const parameters = buildParameters(route, componentSchemas);
+
+    const operation: Record<string, unknown> = {
+      operationId: route.operationId,
+      tags: [route.tag],
+      summary: route.summary,
+      security: securityForRoute(route.auth),
+      ...(parameters.length > 0 ? { parameters } : {}),
+      ...(route.body
+        ? {
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: convertZodSchema(route.body, "input", componentSchemas),
+                },
+              },
+            },
+          }
+        : {}),
+      responses: buildResponses(route, componentSchemas),
+    };
+
+    paths[route.path] = {
+      ...(paths[route.path] ?? {}),
+      [methodKey]: operation,
+    };
+  }
+
+  return {
+    openapi: "3.1.0",
+    jsonSchemaDialect: "https://spec.openapis.org/oas/3.1/dialect/base",
+    info: {
+      title: "PiFileVault Local Daemon API",
+      version: "0.1.0",
+      description:
+        "Local-first HTTP + SSE API for PiFileVault sandbox management, review queue, ledger queries, rules evolution, and L3 Copilot.",
+    },
+    servers: [
+      {
+        url: options.serverUrl ?? "http://127.0.0.1:4317",
+        description: "Local PiFileVault daemon (loopback only by default)",
+      },
+    ],
+    tags: [...tagNames].map((name) => ({ name })),
+    paths,
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "Bearer token printed at startup or configured via PIFV_API_TOKEN / --token.",
+        },
+        streamTicket: {
+          type: "apiKey",
+          in: "query",
+          name: "ticket",
+          description:
+            "Short-lived (60s) single-scope ticket minted via POST /api/v1/auth/stream-ticket for SSE or raw preview.",
+        },
+      },
+      schemas: componentSchemas,
+    },
+  };
+}

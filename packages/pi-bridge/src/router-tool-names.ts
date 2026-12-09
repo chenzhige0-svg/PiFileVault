@@ -8,6 +8,8 @@ export const ROUTER_READ_TOOLS = [
   "pifv_list_dir",
   "pifv_read_text",
   "pifv_read_archive_entry",
+  "pifv_search_ledger",
+  "pifv_probe_file",
 ] as const;
 
 /** The single structured exit of a routing run. */

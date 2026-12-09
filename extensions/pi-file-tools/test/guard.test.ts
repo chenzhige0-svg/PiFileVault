@@ -7,13 +7,15 @@ import { describe, expect, it } from "vitest";
 
 import { createGuardPolicy, createGuardPolicyFromPaths, evaluateToolCall, evaluateUserBash } from "../guard.js";
 
-function policy(strict = false) {
+function policy(strict = false, sourceRoots: string[] = []) {
   const repoRoot = path.join(os.tmpdir(), "pifv-guard-repo");
   return createGuardPolicyFromPaths({
     repoRoot,
     sandboxRoot: path.join(os.tmpdir(), "PiFileVault"),
     ledgerPath: path.join(repoRoot, "data", "ledger.db"),
     configDir: path.join(repoRoot, "config"),
+    sourceRoots,
+    userProtectedRoots: [],
     strict,
   });
 }
@@ -121,5 +123,72 @@ describe("pifv-guard", () => {
     expect(decide("write", { path: sandboxFile }, guard.repoRoot, guard).block).toBe(true);
     expect(decide("write", { path: config.paths.database }, guard.repoRoot, guard).block).toBe(true);
     expect(decide("write", { path: config.paths.rules }, guard.repoRoot, guard).block).toBe(true);
+    expect(guard.strict).toBe(true);
+  });
+
+  it("blocks relative path, env var, and encoded bypasses against protected files and roots", () => {
+    const extDownloads = path.join(os.tmpdir(), "pifv-external-downloads");
+    const guard = policy(true, [extDownloads]);
+
+    expect(decide("bash", { command: "rm data/ledger.db" }, guard.repoRoot, guard).block).toBe(true);
+    expect(decide("powershell", { command: "del config\\rules.yaml" }, guard.repoRoot, guard).block).toBe(
+      true,
+    );
+    expect(
+      decide("bash", { command: `node -e "fs.rmSync('config/sources.yaml')"` }, guard.repoRoot, guard)
+        .block,
+    ).toBe(true);
+    expect(
+      decide(
+        "powershell",
+        { command: 'Remove-Item "$env:PIFV_SANDBOX_ROOT\\Workspace\\a.pdf"' },
+        guard.repoRoot,
+        guard,
+      ).block,
+    ).toBe(true);
+    expect(decide("bash", { command: "del %PIFV_DB_PATH%" }, guard.repoRoot, guard).block).toBe(true);
+    expect(
+      decide("bash", { command: `rm "${extDownloads}/setup.exe"` }, guard.repoRoot, guard).block,
+    ).toBe(true);
+    expect(
+      decide(
+        "powershell",
+        { command: "powershell -EncodedCommand ZQBjAGgAbwAgADEA" },
+        guard.repoRoot,
+        guard,
+      ).block,
+    ).toBe(true);
+  });
+
+  it("protects core source and gates non-allowlisted shell commands in strict safe mode", () => {
+    const guard = policy(true);
+    expect(
+      decide("bash", { command: "rm extensions/pi-file-tools/guard.ts" }, guard.repoRoot, guard).block,
+    ).toBe(true);
+    expect(
+      decide("bash", { command: "echo pwn > packages/shared/src/index.ts" }, guard.repoRoot, guard).block,
+    ).toBe(true);
+
+    // Safe read-only and allowlisted CLI commands bypass confirmation.
+    expect(decide("bash", { command: "git status" }, guard.repoRoot, guard)).toEqual({ block: false });
+    expect(decide("bash", { command: "pnpm cli status" }, guard.repoRoot, guard)).toEqual({
+      block: false,
+    });
+    expect(decide("bash", { command: "pnpm cli rules analyze" }, guard.repoRoot, guard)).toEqual({
+      block: false,
+    });
+    expect(
+      decide("bash", { command: "git status && pnpm cli review list" }, guard.repoRoot, guard),
+    ).toEqual({ block: false });
+
+    // Non-allowlisted shell commands require interactive confirmation rather than silent pass-through.
+    const confirmDecision = decide(
+      "bash",
+      { command: "echo draft > extensions/skills/notes.txt" },
+      guard.repoRoot,
+      guard,
+    );
+    expect(confirmDecision.block).toBe(false);
+    expect(confirmDecision.confirm).toBe(true);
   });
 });

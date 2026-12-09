@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -237,5 +237,121 @@ describe("fs-guard executor", () => {
     } finally {
       fallback.close();
     }
+  });
+});
+
+describe("cache quarantine", () => {
+  let tempDir: string;
+  let root: string;
+  let ledger: Ledger;
+  let executor: FileExecutor;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(os.tmpdir(), "pifv-quarantine-"));
+    root = path.join(tempDir, "sandbox");
+    await initSandbox(root);
+    ledger = await Ledger.open(path.join(tempDir, "ledger.db"), "auto");
+    executor = new FileExecutor({
+      ledger,
+      allowedRoots: [root],
+      allowedSourceRoots: [root],
+      sandboxRoot: root,
+    });
+  });
+
+  afterEach(async () => {
+    ledger.close();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it("moves a confirmed cache file into the observation trash, verifies its hash and restores it on undo", async () => {
+    const cacheDir = path.join(root, "_Cache", "thumb");
+    await mkdir(cacheDir, { recursive: true });
+    const source = path.join(cacheDir, "preview.jpg");
+    const content = "confirmed-cache-bytes";
+    await writeFile(source, content, "utf8");
+    const hash = createHash("sha256").update(content).digest("hex");
+    const before = Date.now();
+
+    const result = await executor.quarantineCacheFile({
+      sourcePath: source,
+      confirmed: true,
+      sourceId: "l2-wechat",
+      reason: "cold cache observed for three days",
+      sourceContext: {
+        software: "WeChat",
+        entryClass: "cache",
+        classificationReason: "cache directory \"thumb\"",
+      },
+      expectedSha256: hash,
+      observationDays: 3,
+    });
+
+    expect(result.hash).toBe(hash);
+    expect(result.record.status).toBe("applied");
+    expect(result.record.category).toBe("CacheObservation");
+    expect(result.trashPath).toBe(
+      path.join(root, "_Trash", "cache-observation", result.record.txId, "preview.jpg"),
+    );
+    expect(await readFile(result.trashPath as string, "utf8")).toBe(content);
+    await expect(stat(source)).rejects.toThrow();
+    expect(result.releaseAfter).toBeGreaterThanOrEqual(before + 3 * 86_400_000);
+
+    const observation = ledger.getCacheObservation(result.record.txId);
+    expect(observation).toMatchObject({
+      status: "observing",
+      sourceIds: ["l2-wechat"],
+      fileCount: 1,
+      totalBytes: Buffer.byteLength(content),
+    });
+    expect(observation?.observationDir).toContain("cache-observation");
+
+    const undone = await executor.undo(result.record.txId, { reason: "it was still in use" });
+    expect(undone.restored).toEqual([source]);
+    expect(await readFile(source, "utf8")).toBe(content);
+    expect(ledger.getCacheObservation(result.record.txId)?.status).toBe("restored");
+    expect(undone.record.status).toBe("undone");
+  });
+
+  it("refuses to quarantine without explicit confirmation or a matching hash", async () => {
+    const source = path.join(root, "_Cache", "unchecked.bin");
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, "unchecked", "utf8");
+
+    await expectGuardError(
+      () =>
+        executor.quarantineCacheFile({
+          sourcePath: source,
+          confirmed: false,
+        } as unknown as Parameters<FileExecutor["quarantineCacheFile"]>[0]),
+      "CACHE_OBSERVATION_CONFIRM_REQUIRED",
+    );
+
+    await expectGuardError(
+      () =>
+        executor.quarantineCacheFile({
+          sourcePath: source,
+          confirmed: true,
+          expectedSha256: "b".repeat(64),
+        }),
+      "HASH_MISMATCH",
+    );
+    await expect(stat(source)).resolves.toBeTruthy();
+  });
+
+  it("rejects a file whose adapter context is not cache", async () => {
+    const source = path.join(root, "_Cache", "asset.pdf");
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, "asset", "utf8");
+
+    await expectGuardError(
+      () =>
+        executor.quarantineCacheFile({
+          sourcePath: source,
+          confirmed: true,
+          sourceContext: { entryClass: "asset" },
+        }),
+      "INVALID_PATH",
+    );
   });
 });

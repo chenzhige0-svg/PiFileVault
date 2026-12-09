@@ -26,7 +26,10 @@
       "@pifv/fs-guard": ["packages/fs-guard/src/index.ts"],
       "@pifv/watcher": ["packages/watcher/src/index.ts"],
       "@pifv/pipeline": ["packages/pipeline/src/index.ts"],
-      "@pifv/pi-bridge": ["packages/pi-bridge/src/index.ts"]
+      "@pifv/pi-bridge": ["packages/pi-bridge/src/index.ts"],
+      "@pifv/api-contract": ["packages/api-contract/src/index.ts"],
+      "@pifv/server": ["packages/server/src/index.ts"],
+      "@pifv/pi-file-tools/guard": ["extensions/pi-file-tools/guard.ts"]
     }
   }
 }

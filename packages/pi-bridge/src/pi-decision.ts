@@ -1,4 +1,4 @@
-import type { ActionPlan, SourceStrategy } from "@pifv/shared";
+import type { ActionPlan } from "@pifv/shared";
 import { z } from "zod";
 
 import type { RouterInput } from "./types.js";
@@ -44,7 +44,7 @@ export function planFromDecision(input: RouterInput, raw: unknown): ActionPlan {
     ...(decision.isNewDir !== undefined && decision.isNewDir !== null
       ? { isNewDir: decision.isNewDir }
       : {}),
-    strategy: (decision.strategy ?? "move") as SourceStrategy,
+    strategy: decision.strategy ?? "move",
     reasons: decision.reasons ?? ["pi sdk semantic decision"],
     tags: decision.tags ?? [],
     review: false,

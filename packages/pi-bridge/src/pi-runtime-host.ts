@@ -1,12 +1,12 @@
 import path from "node:path";
 
-import type { ActionPlan, PiRouterConfig } from "@pifv/shared";
+import { isInsideRoot, type ActionPlan, type PiRouterConfig, type PythonSidecarPool } from "@pifv/shared";
 
 import { planFromDecision } from "./pi-decision.js";
 import {
   DEFAULT_MAX_TOOL_CALLS,
   HARD_TOOL_LIMIT_EXTRA,
-  buildRouterPrompt,
+  buildRouterPromptParts,
   collectPromptImages,
   extractJsonObject,
   type PromptImage,
@@ -22,6 +22,7 @@ import {
   type PiSessionHandle,
   type PiSessionStats,
   type RouterInput,
+  type RouterLedgerSearchFn,
   type RouterStats,
   type SemanticRouter,
 } from "./types.js";
@@ -31,8 +32,12 @@ const ABORT_GRACE_MS = 2_000;
 
 export interface PiRuntimeHostOptions {
   cwd?: string;
-  /** Stable read roots for the confined tools (sandbox + allowed sources). */
+  /** Stable read roots for the confined tools (Workspace / allowed vault roots). */
   roots?: string[];
+  /** Optional read-only ledger search callback for L1/L2 routing probes. */
+  searchLedger?: RouterLedgerSearchFn;
+  /** Shared Python sidecar pool for on-demand document/archive/image probes. */
+  sidecarPool?: PythonSidecarPool;
   /**
    * Injection point for tests or an alternative transport. Defaults to the
    * in-process pi TypeScript SDK.
@@ -43,6 +48,9 @@ export interface PiRuntimeHostOptions {
 interface SessionOutcome {
   text: string;
   submittedPlan?: unknown;
+  toolCalls: number;
+  latencyMs: number;
+  stats?: PiSessionStats;
 }
 
 function uniquePaths(values: string[]): string[] {
@@ -109,6 +117,8 @@ export class PiRuntimeHost implements SemanticRouter {
   private readonly tools: boolean;
   private readonly concurrency: number;
   private readonly factory: PiSessionFactory;
+  private readonly searchLedger?: RouterLedgerSearchFn;
+  private readonly sidecarPool?: PythonSidecarPool;
   private readonly activeSessions = new Set<PiSessionHandle>();
   private readonly waiters: Waiter[] = [];
   private active = 0;
@@ -131,27 +141,50 @@ export class PiRuntimeHost implements SemanticRouter {
     this.concurrency = Math.max(1, Math.min(8, config.concurrency ?? DEFAULT_CONCURRENCY));
     this.factory =
       options.createSession ?? createPiSdkSessionFactory(config, this.cwd);
+    this.searchLedger = options.searchLedger;
+    this.sidecarPool = options.sidecarPool;
+  }
+
+  get supportsTools(): boolean {
+    return this.tools;
   }
 
   async classify(input: RouterInput, options: ClassifyOptions = {}): Promise<ActionPlan> {
     if (this.closed) throw new RouterError("pi runtime host is closed", { code: "closed" });
     if (options.signal?.aborted) throw abortError(options.signal);
 
-    const prompt = buildRouterPrompt(input, {
+    const { systemPrompt, userPrompt } = buildRouterPromptParts(input, {
       tools: this.tools,
       maxToolCalls: this.config.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS,
       ...(this.config.promptBudget ? { budget: this.config.promptBudget } : {}),
     });
     const images = this.config.images === false ? [] : collectPromptImages(input.profile);
-    const roots = this.rootsFor(input);
+    const scope = this.scopeFor(input);
 
     this.startedCount += 1;
     try {
-      const outcome = await this.runSession(prompt, images, roots, options);
+      const outcome = await this.runSession(systemPrompt, userPrompt, images, scope, options);
       const raw = outcome.submittedPlan !== undefined ? outcome.submittedPlan : extractJsonObject(outcome.text);
       const plan = planFromDecision(input, raw);
       this.completedCount += 1;
-      return plan;
+      return {
+        ...plan,
+        tier: 2,
+        metrics: {
+          ...(outcome.stats
+            ? {
+                inputTokens: outcome.stats.tokens.input,
+                outputTokens: outcome.stats.tokens.output,
+                cacheReadTokens: outcome.stats.tokens.cacheRead,
+                cacheWriteTokens: outcome.stats.tokens.cacheWrite,
+                totalTokens: outcome.stats.tokens.total,
+                costUsd: outcome.stats.cost,
+              }
+            : {}),
+          toolCalls: outcome.toolCalls,
+          latencyMs: outcome.latencyMs,
+        },
+      };
     } catch (error) {
       this.recordFailure(error);
       throw error;
@@ -219,32 +252,70 @@ export class PiRuntimeHost implements SemanticRouter {
     await this.factory.close?.();
   }
 
-  private rootsFor(input: RouterInput): string[] {
-    return uniquePaths([
+  private scopeFor(input: RouterInput): {
+    roots: string[];
+    readableFiles: string[];
+    listOnlyDirs: string[];
+    excludedRoots: string[];
+  } {
+    const file = path.resolve(input.profile.path);
+    const workspaceDir = input.directoryPolicy?.workspaceDir ?? "Workspace";
+    const workspaceRoot = input.sandboxRoot ? path.join(input.sandboxRoot, workspaceDir) : undefined;
+    // Narrow read roots per classification: allow Workspace (existing destination
+    // folders) plus the exact file being classified and a shallow depth-1 listing
+    // of its parent directory. Foreign L1/L2 source roots are explicitly excluded.
+    const roots = uniquePaths([
       ...this.baseRoots,
-      ...(input.sandboxRoot ? [input.sandboxRoot] : []),
-      ...(input.sourceRoots ?? []),
-      path.dirname(input.profile.path),
+      ...(workspaceRoot ? [workspaceRoot] : []),
     ]);
+    const excludedRoots = uniquePaths(
+      (input.sourceRoots ?? []).filter((sourceRoot) => !isInsideRoot(sourceRoot, file)),
+    );
+    return {
+      roots,
+      readableFiles: [file],
+      listOnlyDirs: [path.dirname(file)],
+      excludedRoots,
+    };
   }
 
   private async runSession(
+    systemPrompt: string,
     prompt: string,
     images: PromptImage[],
-    roots: string[],
+    scope: {
+      roots: string[];
+      readableFiles: string[];
+      listOnlyDirs: string[];
+      excludedRoots: string[];
+    },
     options: ClassifyOptions,
   ): Promise<SessionOutcome> {
     const release = await this.acquireSlot(options.signal);
+    const startedAt = Date.now();
     let session: PiSessionHandle | undefined;
     let needsAbort = false;
     try {
-      session = await this.factory({ roots, tools: this.tools });
+      session = await this.factory({
+        roots: scope.roots,
+        readableFiles: scope.readableFiles,
+        listOnlyDirs: scope.listOnlyDirs,
+        excludedRoots: scope.excludedRoots,
+        tools: this.tools,
+        systemPrompt,
+        ...(this.searchLedger ? { searchLedger: this.searchLedger } : {}),
+        ...(this.sidecarPool ? { sidecarPool: this.sidecarPool } : {}),
+      });
       this.activeSessions.add(session);
-      const result = await this.collect(session, prompt, images, options.signal, (abort) => {
+      const collected = await this.collect(session, prompt, images, options.signal, (abort) => {
         needsAbort = abort;
       });
-      await this.recordUsage(session);
-      return result;
+      const stats = await this.recordUsage(session);
+      return {
+        ...collected,
+        latencyMs: Date.now() - startedAt,
+        ...(stats ? { stats } : {}),
+      };
     } finally {
       if (session) {
         this.activeSessions.delete(session);
@@ -267,7 +338,7 @@ export class PiRuntimeHost implements SemanticRouter {
     images: PromptImage[],
     signal: AbortSignal | undefined,
     setNeedsAbort: (value: boolean) => void,
-  ): Promise<SessionOutcome> {
+  ): Promise<{ text: string; submittedPlan?: unknown; toolCalls: number }> {
     const timeoutMs =
       this.waiters.length > 0 && this.config.contendedTimeoutMs
         ? Math.min(this.config.timeoutMs, this.config.contendedTimeoutMs)
@@ -277,7 +348,7 @@ export class PiRuntimeHost implements SemanticRouter {
       softToolLimit + 1,
       this.config.hardMaxToolCalls ?? softToolLimit + HARD_TOOL_LIMIT_EXTRA,
     );
-    return new Promise<SessionOutcome>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       let settled = false;
       let aborting = false;
       let timedOut = false;
@@ -287,7 +358,7 @@ export class PiRuntimeHost implements SemanticRouter {
       let graceTimer: NodeJS.Timeout | undefined;
       let unsubscribe = (): void => undefined;
 
-      const finish = (error?: Error, value?: SessionOutcome): void => {
+      const finish = (error?: Error, value?: { text: string; submittedPlan?: unknown; toolCalls: number }): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -295,7 +366,7 @@ export class PiRuntimeHost implements SemanticRouter {
         unsubscribe();
         signal?.removeEventListener("abort", onAbort);
         if (error) reject(error);
-        else resolve(value ?? { text: assistantTexts.join("\n\n") });
+        else resolve(value ?? { text: assistantTexts.join("\n\n"), toolCalls });
       };
 
       const failure = (): RouterError =>
@@ -367,6 +438,7 @@ export class PiRuntimeHost implements SemanticRouter {
           const submittedPlan = session.getSubmittedPlan?.();
           finish(undefined, {
             text: assistantTexts.join("\n\n"),
+            toolCalls,
             ...(submittedPlan !== undefined ? { submittedPlan } : {}),
           });
           return;
@@ -394,10 +466,10 @@ export class PiRuntimeHost implements SemanticRouter {
     });
   }
 
-  private async recordUsage(session: PiSessionHandle): Promise<void> {
+  private async recordUsage(session: PiSessionHandle): Promise<PiSessionStats | undefined> {
     try {
       const stats: PiSessionStats | undefined = await session.getStats?.();
-      if (!stats) return;
+      if (!stats) return undefined;
       this.sessionCount += 1;
       this.usage.input += stats.tokens.input;
       this.usage.output += stats.tokens.output;
@@ -405,8 +477,10 @@ export class PiRuntimeHost implements SemanticRouter {
       this.usage.cacheWrite += stats.tokens.cacheWrite;
       this.usage.total += stats.tokens.total;
       this.cost += stats.cost;
+      return stats;
     } catch {
       // Usage is observability, never a reason to fail a classification.
+      return undefined;
     }
   }
 

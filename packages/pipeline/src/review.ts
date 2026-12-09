@@ -13,6 +13,8 @@ import {
 import { FsGuardError, type FileExecutor, type Ledger, pathExists } from "@pifv/fs-guard";
 
 import type { LearningService, PromotedRule } from "./learning.js";
+import { listExistingDirs } from "./dirs.js";
+import { evaluateDirectoryTarget } from "./governance.js";
 import { mimeFromFileName } from "./mime.js";
 
 export interface ReviewItem {
@@ -21,6 +23,7 @@ export interface ReviewItem {
   currentPath: string;
   exists: boolean;
   originalName: string;
+  suggestedName?: string;
   mime: string;
   category?: string;
   confidence?: number;
@@ -35,7 +38,32 @@ export interface ReviewResolveOptions {
   toDir?: string;
   /** Accept the router's original suggestion. */
   approve?: boolean;
+  /** Override the destination filename when resolving from _Review. */
+  targetName?: string;
+  /** Explicitly restore and use `originalName` instead of any suggested rename. */
+  restoreName?: boolean;
   reason?: string;
+}
+
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+function sanitizeResolvedName(requested: string, fallback: string, sourceExtension: string): string {
+  const raw = requested.replace(/\\/g, "/");
+  let candidate = path.posix
+    .basename(raw)
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  if (!candidate || candidate === "." || candidate === "..") return fallback;
+  const ext = path.extname(candidate).toLowerCase();
+  const origExt = sourceExtension.toLowerCase();
+  if (origExt && ext !== origExt) {
+    const stem = ext ? candidate.slice(0, -ext.length) : candidate;
+    candidate = `${stem.replace(/[. ]+$/g, "")}${origExt}`;
+  }
+  if (WINDOWS_RESERVED_NAME.test(candidate)) candidate = `_${candidate}`;
+  return candidate || fallback;
 }
 
 export interface ReviewResolution {
@@ -67,6 +95,13 @@ function normalizeWorkspaceDir(value: string, fileName?: string): string {
     normalized = normalized.slice(0, -fileName.length - 1);
   }
   return normalized;
+}
+
+export interface BatchReviewApprovalResult {
+  suggestedDir: string;
+  matched: number;
+  resolved: ReviewResolution[];
+  failures: Array<{ txId: string; error: string }>;
 }
 
 /**
@@ -108,7 +143,7 @@ export class ReviewService {
           suggestedDir = normalizeWorkspaceDir(record.suggestedDir, originalName);
           suggestedPath = joinUnderRoot(
             this.config.agent.sandbox.root,
-            `${suggestedDir}/${originalName}`,
+            `${suggestedDir}/${record.suggestedName ?? originalName}`,
           );
         } catch {
           suggestedDir = undefined;
@@ -121,6 +156,7 @@ export class ReviewService {
         currentPath,
         exists: await pathExists(currentPath),
         originalName,
+        ...(record.suggestedName ? { suggestedName: record.suggestedName } : {}),
         mime,
         ...(record.category ? { category: record.category } : {}),
         ...(record.confidence !== undefined ? { confidence: record.confidence } : {}),
@@ -162,6 +198,10 @@ export class ReviewService {
     const originalName = record.originalName ?? path.basename(currentPath);
     const mime = record.mime ?? mimeFromFileName(currentPath);
     const currentDir = toPosixPath(path.relative(this.config.agent.sandbox.root, path.dirname(currentPath)));
+    const entryType: "file" | "directory" = operation?.type === "move-dir" ? "directory" : "file";
+    const companionPaths = record.operations
+      .filter((entry) => entry.seq > 0 && entry.status === "done" && entry.dstPath)
+      .map((entry) => entry.dstPath!);
 
     let suggestedDir: string | undefined;
     if (record.suggestedDir) {
@@ -181,18 +221,78 @@ export class ReviewService {
     let desiredDir: string | undefined;
     if (options.toDir) {
       desiredDir = normalizeWorkspaceDir(options.toDir, originalName);
+      const workspaceDir = this.config.agent.sandbox.workspaceDir;
+      const existingDirs = await listExistingDirs(this.config.agent.sandbox.root, {
+        workspaceDir,
+        maxDepth: Math.max(this.config.agent.directoryGovernance.maxDepth, 4),
+        maxSamples: 0,
+      });
+      const existingMatch = existingDirs.find(
+        (entry) => entry.path.toLowerCase() === desiredDir!.toLowerCase(),
+      );
+      if (existingMatch) {
+        desiredDir = existingMatch.path;
+      } else {
+        const wsDepth = workspaceDir.split("/").filter(Boolean).length;
+        const segments = desiredDir.split("/");
+        const allowlist = new Set(
+          this.config.agent.directoryGovernance.topLevelAllowlist.map((entry) => entry.toLowerCase()),
+        );
+        const topLevelName = segments[wsDepth];
+        const isAllowlistedTopLevel =
+          segments.length === wsDepth + 1 &&
+          Boolean(topLevelName && allowlist.has(topLevelName.toLowerCase()));
+        if (!isAllowlistedTopLevel) {
+          const parentPath = segments.slice(0, wsDepth + 1).join("/");
+          const dirsForGate =
+            topLevelName &&
+            allowlist.has(topLevelName.toLowerCase()) &&
+            !existingDirs.some((entry) => entry.path.toLowerCase() === parentPath.toLowerCase())
+              ? [...existingDirs, { path: parentPath, fileCount: 0, sampleFiles: [] }]
+              : existingDirs;
+          const governance = evaluateDirectoryTarget({
+            targetDir: desiredDir,
+            workspaceDir,
+            existingDirs: dirsForGate,
+            confidence: 1,
+            policy: {
+              ...this.config.agent.directoryGovernance,
+              requireConfirmationForNewDirs: false,
+            },
+            modelClaimedNewDir: true,
+          });
+          if (!governance.allowed) {
+            throw new FsGuardError(
+              "INVALID_PATH",
+              `Directory governance rejected target "${desiredDir}": ${governance.reasons.join("; ")}`,
+            );
+          }
+          desiredDir = governance.targetDir;
+        }
+      }
     } else if (options.approve && suggestedDir) {
       desiredDir = suggestedDir;
     }
 
+    const sourceExtension = entryType === "directory" ? "" : path.extname(originalName);
+    const resolvedName = options.restoreName
+      ? originalName
+      : options.targetName
+        ? sanitizeResolvedName(options.targetName, originalName, sourceExtension)
+        : options.approve && record.suggestedName
+          ? sanitizeResolvedName(record.suggestedName, originalName, sourceExtension)
+          : originalName;
+
     let targetPath = currentPath;
     let newTxId: string | undefined;
     if (desiredDir) {
-      const target = joinUnderRoot(this.config.agent.sandbox.root, `${desiredDir}/${originalName}`);
+      const target = joinUnderRoot(this.config.agent.sandbox.root, `${desiredDir}/${resolvedName}`);
       const result = await this.executor.execute({
         sourcePath: currentPath,
         targetPath: target,
         strategy: "move",
+        entryType,
+        ...(companionPaths.length ? { companionPaths } : {}),
         sourceId: record.sourceId,
         adapterId: record.adapterId,
         confidence: record.confidence ?? 1,
@@ -260,6 +360,47 @@ export class ReviewService {
       feedback,
       promoted,
       ...(promotionError ? { promotionError } : {}),
+    };
+  }
+
+  /**
+   * Batch-approves every pending `_Review` item whose `suggestedDir` matches the
+   * supplied relative workspace path (case-insensitively).
+   */
+  async approveBySuggestedDir(
+    suggestedDir: string,
+    options: { reason?: string; toDir?: string; targetName?: string; restoreName?: boolean } = {},
+  ): Promise<BatchReviewApprovalResult> {
+    const normalized = normalizeWorkspaceDir(suggestedDir);
+    const pending = await this.list(10_000);
+    const matching = pending.filter(
+      (item) => item.exists && item.suggestedDir?.toLowerCase() === normalized.toLowerCase(),
+    );
+    const resolved: ReviewResolution[] = [];
+    const failures: Array<{ txId: string; error: string }> = [];
+
+    for (const item of matching) {
+      try {
+        const res = await this.resolve(item.txId, {
+          ...(options.toDir ? { toDir: options.toDir } : { approve: true }),
+          ...(options.targetName ? { targetName: options.targetName } : {}),
+          ...(options.restoreName ? { restoreName: true } : {}),
+          ...(options.reason ? { reason: options.reason } : {}),
+        });
+        resolved.push(res);
+      } catch (error) {
+        failures.push({
+          txId: item.txId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return {
+      suggestedDir: normalized,
+      matched: matching.length,
+      resolved,
+      failures,
     };
   }
 }

@@ -4,9 +4,10 @@
   Small Windows filesystem helper for PiFileVault.
 
 .DESCRIPTION
-  Two deliberately narrow operations:
+  Small Windows filesystem helper for PiFileVault:
     Test-FileLock      - detect an exclusive sharing lock without modifying the file
     Move-ToRecycleBin  - move one explicit file to the Windows Recycle Bin
+    Server             - persistent stdin/stdout JSON-lines worker for Test-FileLock
 
   The agent's normal deletion path is the sandbox _Trash directory. This script
   never deletes recursively, never expands wildcards, and never accepts relative
@@ -19,7 +20,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('Test-FileLock', 'Move-ToRecycleBin', 'Help')]
+  [ValidateSet('Test-FileLock', 'Move-ToRecycleBin', 'Server', 'Help')]
   [string]$Command = 'Help',
 
   [Parameter()]
@@ -47,14 +48,13 @@ function Assert-AbsoluteFile {
   }
 }
 
-function Test-FileLock {
+function Get-FileLockState {
   [CmdletBinding()]
   param([Parameter(Mandatory = $true)][string]$FilePath)
 
   Assert-AbsoluteFile -FilePath $FilePath
   if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
-    Write-Result @{ ok = $true; command = 'Test-FileLock'; path = $FilePath; exists = $false; locked = $false }
-    return
+    return @{ ok = $true; command = 'Test-FileLock'; path = $FilePath; exists = $false; locked = $false }
   }
 
   $locked = $false
@@ -77,14 +77,21 @@ function Test-FileLock {
     $reason = $_.Exception.Message
   }
 
-  Write-Result @{
-    ok     = $true
+  return @{
+    ok      = $true
     command = 'Test-FileLock'
-    path   = $FilePath
-    exists = $true
-    locked = $locked
-    reason = $reason
+    path    = $FilePath
+    exists  = $true
+    locked  = $locked
+    reason  = $reason
   }
+}
+
+function Test-FileLock {
+  [CmdletBinding()]
+  param([Parameter(Mandatory = $true)][string]$FilePath)
+
+  Write-Result (Get-FileLockState -FilePath $FilePath)
 }
 
 function Move-ToRecycleBin {
@@ -106,13 +113,58 @@ function Move-ToRecycleBin {
   Write-Result @{ ok = $true; command = 'Move-ToRecycleBin'; path = $FilePath; recycled = $true }
 }
 
+function Start-HelperServer {
+  $utf8 = [System.Text.UTF8Encoding]::new($false)
+  [Console]::InputEncoding = $utf8
+  [Console]::OutputEncoding = $utf8
+
+  [Console]::Out.WriteLine((@{ ok = $true; command = 'Server'; ready = $true } | ConvertTo-Json -Compress))
+  [Console]::Out.Flush()
+
+  while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ([string]::IsNullOrWhiteSpace($line)) {
+      continue
+    }
+    $reqId = $null
+    $cmd = 'Unknown'
+    try {
+      $req = $line | ConvertFrom-Json
+      $reqId = $req.id
+      $cmd = [string]$req.command
+      switch ($cmd) {
+        'Test-FileLock' {
+          $res = Get-FileLockState -FilePath ([string]$req.path)
+          $res.id = $reqId
+          [Console]::Out.WriteLine(($res | ConvertTo-Json -Compress -Depth 4))
+        }
+        'Ping' {
+          [Console]::Out.WriteLine((@{ ok = $true; id = $reqId; command = 'Ping' } | ConvertTo-Json -Compress))
+        }
+        'Quit' {
+          [Console]::Out.WriteLine((@{ ok = $true; id = $reqId; command = 'Quit' } | ConvertTo-Json -Compress))
+          [Console]::Out.Flush()
+          return
+        }
+        default {
+          [Console]::Out.WriteLine((@{ ok = $false; id = $reqId; command = $cmd; error = "Unsupported command: $cmd" } | ConvertTo-Json -Compress))
+        }
+      }
+    }
+    catch {
+      [Console]::Out.WriteLine((@{ ok = $false; id = $reqId; command = $cmd; error = $_.Exception.Message } | ConvertTo-Json -Compress))
+    }
+    [Console]::Out.Flush()
+  }
+}
+
 function Show-Help {
   Write-Result @{
     ok      = $true
     command = 'Help'
     usage   = @(
       'win-fs-helper.ps1 Test-FileLock -Path <absolute file>',
-      'win-fs-helper.ps1 Move-ToRecycleBin -Path <absolute file>'
+      'win-fs-helper.ps1 Move-ToRecycleBin -Path <absolute file>',
+      'win-fs-helper.ps1 Server'
     )
   }
 }
@@ -124,6 +176,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     switch ($Command) {
       'Test-FileLock' { Test-FileLock -FilePath $Path }
       'Move-ToRecycleBin' { Move-ToRecycleBin -FilePath $Path }
+      'Server' { Start-HelperServer }
       default { Show-Help }
     }
     exit 0

@@ -127,3 +127,18 @@ rules:
       category: Design/Fonts
       targetDir: Workspace/Design/Fonts
       confidence: 1.0
+
+  - id: code-project-archives
+    description: Source project archives containing a language manifest
+    priority: 60
+    match:
+      extensions: [.zip, .7z, .tar, .tgz]
+      archiveEntries:
+        - package.json
+        - pyproject.toml
+        - Cargo.toml
+        - go.mod
+    action:
+      category: Code
+      targetDir: Workspace/Code
+      confidence: 0.96

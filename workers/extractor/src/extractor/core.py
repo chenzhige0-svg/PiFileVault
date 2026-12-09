@@ -6,7 +6,14 @@ import mimetypes
 import os
 from typing import Any
 
-from .parsers import parse_by_extension
+from .parsers import (
+    parse_by_extension,
+    probe_archive,
+    probe_image,
+    probe_media,
+    probe_office,
+    probe_pdf,
+)
 
 CHUNK_SIZE = 1024 * 1024
 TEXT_EXTENSIONS = {
@@ -110,6 +117,8 @@ def build_profile(
     path: str,
     max_preview_chars: int = 2000,
     known_sha256: str | None = None,
+    *,
+    light: bool = False,
 ) -> dict[str, Any]:
     """Return a FileProfile-shaped dict without writing anything to disk."""
     absolute = os.path.abspath(path)
@@ -128,12 +137,14 @@ def build_profile(
     metadata: dict[str, Any] = {
         "sizeBytes": stat.st_size,
         "mtime": stat.st_mtime,
+        "light": light,
     }
     parsed_metadata, parsed_text = parse_by_extension(
         absolute,
         extension,
         max_chars=max_preview_chars,
         warnings=warnings,
+        light=light,
     )
     metadata.update(parsed_metadata)
     if parsed_text:
@@ -151,6 +162,81 @@ def build_profile(
         "metadata": _json_safe(metadata),
         "warnings": warnings,
     }
+
+
+def handle_serve_request(payload: dict[str, Any]) -> dict[str, Any]:
+    """Handle one JSONL request in `--serve` mode without mutating disk."""
+    op = str(payload.get("op") or "extract")
+    file_path = payload.get("path")
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise ValueError("Missing 'path' in sidecar request")
+    absolute = os.path.abspath(file_path)
+    if not os.path.isfile(absolute):
+        raise FileNotFoundError(f"Not a regular file: {absolute}")
+
+    if op == "extract":
+        max_preview = int(payload.get("maxPreviewChars", 2000))
+        sha256 = payload.get("sha256")
+        light = bool(payload.get("light", False))
+        return build_profile(
+            absolute,
+            max_preview_chars=max(0, max_preview),
+            known_sha256=sha256 if isinstance(sha256, str) and sha256 else None,
+            light=light,
+        )
+
+    if op == "probe_pdf":
+        return _json_safe(
+            probe_pdf(
+                absolute,
+                start_page=int(payload.get("startPage", 1)),
+                end_page=int(payload["endPage"]) if payload.get("endPage") is not None else None,
+                render_page=int(payload["renderPage"]) if payload.get("renderPage") is not None else None,
+                max_chars=min(20_000, max(100, int(payload.get("maxChars", 4_000)))),
+            )
+        )
+
+    if op == "probe_office":
+        return _json_safe(
+            probe_office(
+                absolute,
+                sheet_name=str(payload["sheetName"]) if payload.get("sheetName") else None,
+                slide_start=int(payload.get("slideStart", 1)),
+                slide_end=int(payload["slideEnd"]) if payload.get("slideEnd") is not None else None,
+                start_paragraph=int(payload.get("startParagraph", 1)),
+                max_paragraphs=int(payload.get("maxParagraphs", 80)),
+                max_chars=min(20_000, max(100, int(payload.get("maxChars", 4_000)))),
+            )
+        )
+
+    if op == "probe_archive":
+        entry = payload.get("entry")
+        return _json_safe(
+            probe_archive(
+                absolute,
+                entry=str(entry) if isinstance(entry, str) and entry else None,
+                max_chars=min(20_000, max(100, int(payload.get("maxChars", 5_000)))),
+            )
+        )
+
+    if op == "probe_image":
+        return _json_safe(
+            probe_image(
+                absolute,
+                ocr=bool(payload.get("ocr", True)),
+                max_chars=min(20_000, max(100, int(payload.get("maxChars", 2_500)))),
+            )
+        )
+
+    if op == "probe_media":
+        return _json_safe(
+            probe_media(
+                absolute,
+                max_chars=min(20_000, max(100, int(payload.get("maxChars", 2_000)))),
+            )
+        )
+
+    raise ValueError(f"Unknown sidecar operation: {op}")
 
 
 def profile_json(

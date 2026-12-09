@@ -28,6 +28,7 @@ export interface TestEnvironmentOptions {
   router?: SemanticRouter;
   kind?: "l1" | "l2";
   strategy?: SourceStrategy;
+  source?: Partial<SourcePolicy>;
   directoryGovernance?: Partial<LoadedConfig["agent"]["directoryGovernance"]>;
 }
 
@@ -74,10 +75,18 @@ export async function createTestEnvironment(
     adapter: options.kind === "l2" ? "wechat-stub" : "generic-download",
     root: sourceRoot,
     strategy: options.strategy ?? "move",
+    role: options.kind === "l2" ? "mixed" : "asset",
+    cacheGovernance: {
+      bloatWarnThresholdMb: 2048,
+      coldCacheDays: 30,
+      softDeleteObservationDays: 7,
+    },
+    hardlinkFallback: "fail",
     enabled: true,
     maxDepth: options.kind === "l2" ? 3 : 0,
     ignoreExtensions: [],
     ignoreNamePatterns: [],
+    ...(options.source ?? {}),
   };
 
   const config: LoadedConfig = {
@@ -109,6 +118,7 @@ export async function createTestEnvironment(
           "Career",
           "Personal",
         ],
+        synonymGroups: [],
         ...options.directoryGovernance,
       },
       watcher: {
@@ -135,6 +145,20 @@ export async function createTestEnvironment(
         enabled: true,
         feedbackRecallLimit: 5,
         promotionThreshold: 2,
+      },
+      cacheGovernance: {
+        enabled: true,
+        coldAfterDays: 30,
+        hotWindowDays: 7,
+        observationDays: 7,
+        bloatThresholdBytes: 512 * 1024 * 1024,
+        maxScanFiles: 250_000,
+        maxStageFiles: 5_000,
+        stagingSubtypes: ["thumbnails", "avatars", "media-cache", "update-leftovers", "logs"],
+        protectedExtensions: [".db", ".db-shm", ".db-wal", ".sqlite", ".ini", ".lock"],
+        protectedNamePatterns: [],
+        protectedPathPatterns: ["(?:^|[\\\\/])config(?:[\\\\/]|$)"],
+        observationDir: "cache-observation",
       },
     },
     sources: { sources: [source] },
