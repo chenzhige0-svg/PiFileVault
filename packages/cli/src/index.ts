@@ -1671,7 +1671,9 @@ program
       const token = local.token ?? process.env.PIFV_API_TOKEN;
       const host = await createServerHost({
         config,
-        routerMode: routerMode(options.router, config),
+        // Only --router is an explicit override. Without it, reloads follow
+        // the latest agent.router.mode written through PATCH /config.
+        ...(options.router ? { routerMode: routerMode(options.router, config) } : {}),
         ...(token ? { token } : {}),
         noAuth: !local.auth,
         overrides: {

@@ -62,6 +62,16 @@ node scripts/l4-mock-plugin.mjs --host-url http://127.0.0.1:4317 `
 pnpm serve --cors-origin http://localhost:5174
 ```
 
+需要可重复的前端联调实例时，用独立入口在 `127.0.0.1:4318` 启动。它会生成独立的配置、样本源、沙盒与账本，默认关闭 Watcher、使用 mock 路由，并内置放行 Playwright 的 `http://127.0.0.1:5274`：
+
+```powershell
+pnpm build
+pnpm serve:e2e
+pnpm serve:e2e --run-id manual-4318 --cors-origin http://127.0.0.1:5281
+```
+
+Bearer Token 只从 `PIFV_API_TOKEN` 读取；未设置时沿用 `serve` 的随机生成并打印。运行目录、样本和 `run.json` 清单会打印在启动日志中，默认位于系统临时目录的 `pifv-e2e/<run-id>`。
+
 同源反向代理（Vite dev/preview 或部署用 Nginx/Caddy）需要：
 
 - 上游指向 `http://127.0.0.1:4317`，并让上游 Host 变为回环地址（Vite 的 `changeOrigin: true`），同时原样转发浏览器的 `Origin`；

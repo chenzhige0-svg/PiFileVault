@@ -3,9 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import os from "node:os";
 import path from "node:path";
 
-import type { LoadedConfig } from "@pifv/shared";
+import type { ConfigOverrides, LoadedConfig, RouterMode } from "@pifv/shared";
 import { loadProjectConfig } from "@pifv/shared";
 import { initSandbox } from "@pifv/fs-guard";
+import type { PipelineRuntime, RuntimeOptions } from "@pifv/pipeline";
 import { createApp, createServerHost, type ServerHost } from "@pifv/server";
 
 const WORKSPACE_DIRS = [
@@ -40,6 +41,10 @@ export interface ServerFixture {
 export async function createServerFixture(
   options: {
     noAuth?: boolean;
+    routerMode?: RouterMode;
+    overrides?: ConfigOverrides;
+    reloadConfig?: () => Promise<LoadedConfig>;
+    runtimeFactory?: (config: LoadedConfig, options: RuntimeOptions) => Promise<PipelineRuntime>;
     l4?: {
       reconcileIntervalMs?: number;
       credentialTtlMs?: number;
@@ -165,6 +170,10 @@ export async function createServerFixture(
     config,
     copilotDriver: "mock",
     noAuth: options.noAuth,
+    ...(options.routerMode ? { routerMode: options.routerMode } : {}),
+    ...(options.overrides ? { overrides: options.overrides } : {}),
+    ...(options.reloadConfig ? { reloadConfig: options.reloadConfig } : {}),
+    ...(options.runtimeFactory ? { runtimeFactory: options.runtimeFactory } : {}),
     retryIntervalMs: 60_000,
     l4: options.l4 ?? { reconcileIntervalMs: 0 },
   });

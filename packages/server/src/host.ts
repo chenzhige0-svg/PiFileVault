@@ -12,7 +12,7 @@ import {
   type LoadedConfig,
   type RouterMode,
 } from "@pifv/shared";
-import { PlanStore, createRuntime, type PipelineRuntime } from "@pifv/pipeline";
+import { PlanStore, createRuntime, type PipelineRuntime, type RuntimeOptions } from "@pifv/pipeline";
 import {
   createL3ToolDefinitions,
   errorText as l3ErrorText,
@@ -34,6 +34,10 @@ import { WatcherController } from "./watcher-controller.js";
 
 export interface ServerHostOptions {
   config: LoadedConfig;
+  /**
+   * Explicit router override (CLI --router / ConfigOverrides.routerMode). When
+   * omitted, every reload follows the latest agent.router.mode instead.
+   */
   routerMode?: RouterMode;
   token?: string;
   noAuth?: boolean;
@@ -41,6 +45,8 @@ export interface ServerHostOptions {
   overrides?: ConfigOverrides;
   /** Test seam; defaults to re-reading agent.yaml/sources.yaml/rules.yaml. */
   reloadConfig?: () => Promise<LoadedConfig>;
+  /** Test seam; defaults to @pifv/pipeline createRuntime. */
+  runtimeFactory?: (config: LoadedConfig, options: RuntimeOptions) => Promise<PipelineRuntime>;
   retryIntervalMs?: number;
   l4?: {
     reconcileIntervalMs?: number;
@@ -74,9 +80,13 @@ export class ServerHost {
   config: LoadedConfig;
   runtime: PipelineRuntime;
 
-  private readonly routerMode: RouterMode;
+  private readonly routerModeOverride?: RouterMode;
   private readonly overrides: ConfigOverrides;
   private readonly reloadConfig: () => Promise<LoadedConfig>;
+  private readonly runtimeFactory: (
+    config: LoadedConfig,
+    options: RuntimeOptions,
+  ) => Promise<PipelineRuntime>;
   private readonly secondaryRuntimes = new Map<RouterMode, Promise<PipelineRuntime>>();
   private readonly daemonSync: DaemonSync;
   private reloadChain: Promise<void> = Promise.resolve();
@@ -92,8 +102,9 @@ export class ServerHost {
     this.runtime = runtime;
     this.events = events;
     this.auth = auth;
-    this.routerMode = options.routerMode ?? options.config.agent.router.mode;
+    this.routerModeOverride = options.routerMode ?? options.overrides?.routerMode;
     this.overrides = options.overrides ?? {};
+    this.runtimeFactory = options.runtimeFactory ?? createRuntime;
     this.reloadConfig =
       options.reloadConfig ??
       (() =>
@@ -142,13 +153,14 @@ export class ServerHost {
 
   private l3Deps(): L3ToolDeps {
     return {
-      // The effective router may come from the CLI override, not agent.yaml.
+      // Report the router that is actually serving requests, including an
+      // explicit CLI override or a mode applied by the latest reload.
       config: () =>
         Promise.resolve({
           ...this.config,
           agent: {
             ...this.config.agent,
-            router: { ...this.config.agent.router, mode: this.routerMode },
+            router: { ...this.config.agent.router, mode: this.runtime.router.id },
           },
         }),
       runtimeFor: (mode) => this.runtimeFor(mode),
@@ -177,7 +189,7 @@ export class ServerHost {
     if (this.runtime.router.id === mode) return Promise.resolve(this.runtime);
     const existing = this.secondaryRuntimes.get(mode);
     if (existing) return existing;
-    const created = createRuntime(this.config, {
+    const created = this.runtimeFactory(this.config, {
       routerMode: mode,
       onReload: (event) => this.publishReload(event),
     }).catch((error) => {
@@ -256,8 +268,9 @@ export class ServerHost {
       ...(options.token ? { token: options.token } : {}),
       required: !options.noAuth,
     });
-    const runtime = await createRuntime(options.config, {
-      routerMode: options.routerMode ?? options.config.agent.router.mode,
+    const runtimeFactory = options.runtimeFactory ?? createRuntime;
+    const runtime = await runtimeFactory(options.config, {
+      routerMode: options.routerMode ?? options.overrides?.routerMode ?? options.config.agent.router.mode,
       onReload: (event) => {
         events.publish({
           type: "config.reloaded",
@@ -325,14 +338,22 @@ export class ServerHost {
     }
 
     const nextConfig = await this.reloadConfig();
-    const wasRunning = this.watcher.running;
-    const dryRun = this.watcher.status().dryRun;
-    if (wasRunning) await this.watcher.stop();
-
-    const nextRuntime = await createRuntime(nextConfig, {
-      routerMode: this.routerMode,
+    // Build the replacement before touching the live runtime. A bad config or
+    // failed runtime construction must leave the old runtime and watcher usable.
+    const nextRuntime = await this.runtimeFactory(nextConfig, {
+      routerMode: this.routerModeOverride ?? nextConfig.agent.router.mode,
       onReload: (event) => this.publishReload(event),
     });
+    const wasRunning = this.watcher.running;
+    const dryRun = this.watcher.status().dryRun;
+    if (wasRunning) {
+      try {
+        await this.watcher.stop();
+      } catch (error) {
+        await nextRuntime.close().catch(() => undefined);
+        throw error;
+      }
+    }
 
     const previous = this.runtime;
     const previousSecondaries = [...this.secondaryRuntimes.values()];
