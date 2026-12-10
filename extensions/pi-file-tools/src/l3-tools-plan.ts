@@ -193,6 +193,16 @@ export function planTools(deps: L3ToolDeps): AnyL3ToolDefinition[] {
         }
         if (!confirmed) return deps.text("Cancelled. No files changed.");
 
+        if (deps.guardWorkspaceTargets && plan.files.length > 0) {
+          try {
+            await deps.guardWorkspaceTargets(
+              plan.files.flatMap((entry) => [entry.sourcePath, entry.targetPath]),
+            );
+          } catch (error) {
+            return deps.text(`Plan targets a managed project library: ${deps.errorText(error)}`);
+          }
+        }
+
         const applyPlan = async () => {
           const runtime = await deps.runtimeFor(plan.routerMode);
           const lines: string[] = [];
@@ -262,6 +272,10 @@ export function planTools(deps: L3ToolDeps): AnyL3ToolDefinition[] {
           return deps.text("Pass exactly one of txId or last.");
         }
         try {
+          await deps.assertUndoAllowed?.({
+            ...(params.txId ? { txId: params.txId } : {}),
+            ...(params.last ? { last: true } : {}),
+          });
           const runtime = await deps.runtimeFor("mock");
           const reasonOptions = params.reason ? { reason: params.reason } : {};
           const undo = async () =>

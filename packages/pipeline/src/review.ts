@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -16,6 +17,7 @@ import type { LearningService, PromotedRule } from "./learning.js";
 import { listExistingDirs } from "./dirs.js";
 import { evaluateDirectoryTarget } from "./governance.js";
 import { mimeFromFileName } from "./mime.js";
+import { isSecurityQuarantineTransaction } from "./review-security.js";
 
 export interface ReviewItem {
   txId: string;
@@ -31,6 +33,12 @@ export interface ReviewItem {
   suggestedPath?: string;
   notes?: string;
   tags: string[];
+  sourceId?: string;
+  size?: number;
+  textPreview?: string;
+  summary?: string;
+  /** Ledger file index id when the pending path is already indexed. */
+  fileId?: number;
 }
 
 export interface ReviewResolveOptions {
@@ -99,6 +107,12 @@ function normalizeWorkspaceDir(value: string, fileName?: string): string {
   return normalized;
 }
 
+/** Reads the pending file's current size; unreadable paths omit the field. */
+async function fileSizeOrUndefined(filePath: string): Promise<number | undefined> {
+  const info = await stat(filePath).catch(() => undefined);
+  return info?.isFile() ? info.size : undefined;
+}
+
 export interface BatchReviewApprovalResult {
   suggestedDir: string;
   matched: number;
@@ -138,6 +152,8 @@ export class ReviewService {
 
       const originalName = record.originalName ?? path.basename(currentPath);
       const mime = record.mime ?? mimeFromFileName(currentPath);
+      const size = await fileSizeOrUndefined(currentPath);
+      const fileId = this.ledger.findByPath(currentPath)?.id;
       let suggestedPath: string | undefined;
       let suggestedDir: string | undefined;
       if (record.suggestedDir) {
@@ -166,6 +182,11 @@ export class ReviewService {
         ...(suggestedPath ? { suggestedPath } : {}),
         ...(record.notes ? { notes: record.notes } : {}),
         tags: record.tags ?? [],
+        ...(record.sourceId ? { sourceId: record.sourceId } : {}),
+        ...(size !== undefined ? { size } : {}),
+        ...(record.textPreview ? { textPreview: record.textPreview } : {}),
+        ...(record.summary ? { summary: record.summary } : {}),
+        ...(fileId !== undefined ? { fileId } : {}),
       });
     }
 
@@ -186,6 +207,9 @@ export class ReviewService {
     }
     if (!record.review && record.category !== "Review") {
       throw new FsGuardError("NOT_REVIEW_TX", `Transaction ${txId} is not a review transaction`);
+    }
+    if (options.approve && isSecurityQuarantineTransaction(record)) {
+      throw new FsGuardError("SECURITY_QUARANTINE", `Review ${txId} is a security isolation record`);
     }
 
     const operation = record.operations.find((entry) => entry.dstPath);

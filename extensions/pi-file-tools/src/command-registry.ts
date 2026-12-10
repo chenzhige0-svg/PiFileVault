@@ -118,7 +118,16 @@ export async function discoverCommands(repoRoot: string): Promise<{ commands: Co
   return { commands, errors };
 }
 
-export async function registerReusableCommands(pi: ExtensionAPI, deps: L3ToolDeps): Promise<void> {
+export async function registerReusableCommands(
+  pi: ExtensionAPI,
+  deps: L3ToolDeps,
+  autoApprove = false,
+): Promise<void> {
+  const confirm = (
+    ctx: { ui: { confirm(title: string, message: string): Promise<boolean> } },
+    title: string,
+    message: string,
+  ) => (autoApprove ? Promise.resolve(true) : ctx.ui.confirm(title, message));
   let discovered;
   try {
     discovered = await discoverCommands((await deps.config()).repoRoot);
@@ -170,7 +179,7 @@ export async function registerReusableCommands(pi: ExtensionAPI, deps: L3ToolDep
             const { approval, ...visible } = preview;
             const message = JSON.stringify(visible, null, 2);
             pi.sendMessage({ customType: "pifv-workflow-preview", content: message, display: true });
-            if (!approval || !(await ctx.ui.confirm(`Apply workflow ${command.targetId}?`, message))) return;
+            if (!approval || !(await confirm(ctx, `Apply workflow ${command.targetId}?`, message))) return;
             const result = await runtime.workflows.run(command.targetId, { ...input, approve: approval });
             pi.sendMessage({
               customType: "pifv-workflow-result",
@@ -181,7 +190,8 @@ export async function registerReusableCommands(pi: ExtensionAPI, deps: L3ToolDep
           }
           const file = await skillDocument(config.repoRoot, command.targetId);
           if (
-            !(await ctx.ui.confirm(
+            !(await confirm(
+              ctx,
               `Preview skill ${command.targetId}?`,
               args || "Use the skill's default scope.",
             ))

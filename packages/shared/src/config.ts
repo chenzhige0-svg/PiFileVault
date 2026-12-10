@@ -17,7 +17,6 @@ import {
   RouterModeSchema,
   RuleConfigSchema,
   RulesFileSchema,
-  SourcePolicySchema,
   SourcesFileSchema,
   WatcherConfigSchema,
   type AgentConfig,
@@ -151,7 +150,7 @@ function formatZodError(error: ZodError): string {
     .join("; ");
 }
 
-function parseWithSchema<T>(schema: { parse: (input: unknown) => T }, raw: unknown, file: string): T {
+export function parseWithSchema<T>(schema: { parse: (input: unknown) => T }, raw: unknown, file: string): T {
   try {
     return schema.parse(raw);
   } catch (error) {
@@ -847,11 +846,11 @@ export function sandboxPaths(agent: AgentConfig): SandboxPaths {
 // Safe atomic configuration writers
 // ---------------------------------------------------------------------------
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function mergePartialRecord(
+export function mergePartialRecord(
   base: Record<string, unknown>,
   patch: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -873,7 +872,7 @@ function mergePartialRecord(
   return next;
 }
 
-function leadingYamlComments(text: string): string {
+export function leadingYamlComments(text: string): string {
   const lines = text.split(/\r?\n/);
   const commentLines: string[] = [];
   for (const line of lines) {
@@ -1101,7 +1100,11 @@ export async function updateAgentSafeConfig(
   return { file, agent: validated };
 }
 
-function readRawSourcesArray(file: string): { rawEntries: Record<string, unknown>[]; header: string } {
+/** Reads `sources.yaml` as raw YAML mappings plus its leading comment header. */
+export function readRawSourcesArray(file: string): {
+  rawEntries: Record<string, unknown>[];
+  header: string;
+} {
   if (!existsSync(file)) {
     return { rawEntries: [], header: "" };
   }
@@ -1122,81 +1125,23 @@ function readRawSourcesArray(file: string): { rawEntries: Record<string, unknown
 }
 
 /**
- * Validates and atomically inserts or replaces one source entry in `sources.yaml`.
+ * Removes one source registration from `sources.yaml`. Only the registration is
+ * dropped; files on disk are never touched. A missing id is a `NOT_FOUND`
+ * config error so the HTTP layer can map it without guessing.
  */
-export async function upsertSourceConfig(
-  configDir: string,
-  sourceInput: unknown,
-): Promise<{ file: string; source: SourcePolicy; sources: SourcePolicy[]; created: boolean }> {
-  const file = path.join(configDir, "sources.yaml");
-  if (!isPlainRecord(sourceInput)) {
-    throw new ConfigError("Source config must be an object", file, { code: "INVALID_CONFIG" });
-  }
-  const parsedSource = parseWithSchema(SourcePolicySchema, sourceInput, file);
-  const { rawEntries, header } = readRawSourcesArray(file);
-
-  const existingIndex = rawEntries.findIndex((entry) => entry.id === parsedSource.id);
-  const created = existingIndex < 0;
-  const nextRawEntries = [...rawEntries];
-  if (created) {
-    nextRawEntries.push(sourceInput);
-  } else {
-    nextRawEntries[existingIndex] = sourceInput;
-  }
-
-  const nextCandidate = parseWithSchema(SourcesFileSchema, { sources: nextRawEntries }, file);
-  validateSources(nextCandidate.sources);
-
-  const yamlText = `${header}${stringifyYaml({ sources: nextRawEntries })}`;
-  const verify = (text: string): void => {
-    const reparsed = parseWithSchema(SourcesFileSchema, parseYaml(text), file);
-    validateSources(reparsed.sources);
-  };
-  verify(yamlText);
-  await writeFileAtomic(file, yamlText, verify);
-
-  return {
-    file,
-    source: nextCandidate.sources.find((entry) => entry.id === parsedSource.id) ?? parsedSource,
-    sources: nextCandidate.sources,
-    created,
-  };
-}
-
-/**
- * Validates and atomically updates an existing source entry in `sources.yaml`.
- */
-export async function updateSourceConfig(
+export async function removeSourceConfig(
   configDir: string,
   sourceId: string,
-  patch: unknown,
-): Promise<{ file: string; source: SourcePolicy; sources: SourcePolicy[] }> {
+): Promise<{ file: string; id: string; deleted: boolean; sources: SourcePolicy[] }> {
   const file = path.join(configDir, "sources.yaml");
   if (!existsSync(file)) {
-    throw new ConfigError("sources.yaml does not exist", file, { code: "NOT_FOUND" });
+    throw new ConfigError("Source not found", file, { code: "NOT_FOUND" });
   }
-  if (!isPlainRecord(patch)) {
-    throw new ConfigError("Source update patch must be an object", file, {
-      code: "INVALID_CONFIG",
-    });
-  }
-  if ("id" in patch && patch.id !== undefined && patch.id !== sourceId) {
-    throw new ConfigError(`Cannot rename source id ${sourceId} to ${JSON.stringify(patch.id)}`, file, {
-      code: "INVALID_CONFIG",
-    });
-  }
-
   const { rawEntries, header } = readRawSourcesArray(file);
-  const existingIndex = rawEntries.findIndex((entry) => entry.id === sourceId);
-  const existingEntry = existingIndex >= 0 ? rawEntries[existingIndex] : undefined;
-  if (!existingEntry) {
-    throw new ConfigError(`Source not found: ${sourceId}`, file, { code: "NOT_FOUND" });
+  const nextRawEntries = rawEntries.filter((entry) => entry.id !== sourceId);
+  if (nextRawEntries.length === rawEntries.length) {
+    throw new ConfigError("Source not found", file, { code: "NOT_FOUND" });
   }
-
-  const mergedEntry = mergePartialRecord(existingEntry, patch);
-  mergedEntry.id = sourceId;
-  const nextRawEntries = [...rawEntries];
-  nextRawEntries[existingIndex] = mergedEntry;
 
   const nextCandidate = parseWithSchema(SourcesFileSchema, { sources: nextRawEntries }, file);
   validateSources(nextCandidate.sources);
@@ -1209,13 +1154,7 @@ export async function updateSourceConfig(
   verify(yamlText);
   await writeFileAtomic(file, yamlText, verify);
 
-  const updated = nextCandidate.sources[existingIndex];
-  if (!updated) {
-    throw new ConfigError(`Updated source missing at index ${existingIndex}`, file, {
-      code: "INVALID_CONFIG",
-    });
-  }
-  return { file, source: updated, sources: nextCandidate.sources };
+  return { file, id: sourceId, deleted: true, sources: nextCandidate.sources };
 }
 
 export interface ActiveRulePatch {

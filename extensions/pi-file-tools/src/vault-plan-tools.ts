@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -72,9 +72,37 @@ function inputPath(value: string, root: string): string {
   return path.resolve(root, value.replace(/\\/g, "/"));
 }
 
+/**
+ * Static read-only guard for the TUI path (the Web host also supplies a live
+ * registry guard). Every registered library target and the rule store itself
+ * are off limits to generic plan tools.
+ */
+async function managedLibraryRoots(workspace: string): Promise<string[]> {
+  const store = path.join(workspace, ".pifv-libraries");
+  const roots = [store];
+  const entries = await readdir(store, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const raw = await readFile(path.join(store, entry.name, "rule.json"), "utf8").catch(() => undefined);
+    if (!raw) continue;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && "targetDir" in parsed) {
+        const targetDir = (parsed as { targetDir?: unknown }).targetDir;
+        if (typeof targetDir === "string") roots.push(path.join(workspace, targetDir));
+      }
+    } catch {
+      // A corrupt rule record must not disable the static guard.
+      continue;
+    }
+  }
+  return roots;
+}
+
 async function governTargets(
   runtime: PipelineRuntime,
   request: VaultBatchRequest,
+  guardWorkspaceTargets?: (paths: string[]) => Promise<void>,
 ): Promise<VaultBatchRequest> {
   const { sandbox, directoryGovernance: policy } = runtime.config.agent;
   const workspace = workspaceRoot(runtime);
@@ -90,10 +118,32 @@ async function governTargets(
       }
     }
   }
+  const artifactList =
+    request.kind === "artifact"
+      ? [...(request.artifact ? [request.artifact] : []), ...(request.artifacts ?? [])]
+      : [];
   const targets =
     request.kind === "artifact"
-      ? [request.artifact.targetPath]
+      ? artifactList.map((artifact) => artifact.targetPath)
       : request.actions.flatMap((item) => (item.action === "soft-delete" ? [] : [item.targetPath]));
+  const guardPaths =
+    request.kind === "artifact"
+      ? targets
+      : [
+          ...request.actions.flatMap((item) => [
+            item.sourcePath,
+            ...(item.action === "soft-delete" ? [] : [item.targetPath]),
+          ]),
+          ...request.cleanupDirs,
+        ];
+  if (guardPaths.length === 0) return request;
+  const libraryRoots = await managedLibraryRoots(workspace);
+  for (const guarded of guardPaths) {
+    if (libraryRoots.some((root) => isInsideRoot(root, guarded))) {
+      throw new Error("Project library files are managed by the library preview flow");
+    }
+  }
+  if (guardWorkspaceTargets) await guardWorkspaceTargets(guardPaths);
   if (targets.length === 0) return request;
   await resolveDirectPath(workspace, [sandbox.root]);
   const existingDirs = await listExistingDirs(sandbox.root, {
@@ -127,13 +177,15 @@ async function governTargets(
     }
   }
   if (request.kind === "artifact") {
-    return {
-      ...request,
-      artifact: {
-        ...request.artifact,
-        targetPath: approved.get(request.artifact.targetPath) ?? request.artifact.targetPath,
-      },
-    };
+    const patched = artifactList.map((artifact) => ({
+      ...artifact,
+      targetPath: approved.get(artifact.targetPath) ?? artifact.targetPath,
+    }));
+    const single = patched[0];
+    if (request.artifact && single) {
+      return { ...request, artifact: single };
+    }
+    return { ...request, artifacts: patched };
   }
   return {
     ...request,
@@ -210,9 +262,11 @@ function formatPreview(plan: VaultBatchPlan): string {
 
 export function createVaultPlanTools(deps: L3ToolDeps) {
   const applying = new Set<string>();
+  const guardTargets = (paths: string[]): Promise<void> =>
+    deps.guardWorkspaceTargets ? deps.guardWorkspaceTargets(paths) : Promise.resolve();
   async function stage(runtime: PipelineRuntime, request: VaultBatchRequest): Promise<L3ToolResult> {
     const vaultBatch = await runtime.executor.previewVaultBatch(
-      await governTargets(runtime, request),
+      await governTargets(runtime, request, guardTargets),
       sourceRoots(runtime),
     );
     const plan = deps.planStore.add({ files: [], skipped: [], routerMode: "mock", vaultBatch });
@@ -290,7 +344,7 @@ export function createVaultPlanTools(deps: L3ToolDeps) {
         signal?.throwIfAborted();
         await deps.config();
         const runtime = await deps.runtimeFor("mock");
-        const validated = await governTargets(runtime, staged.request);
+        const validated = await governTargets(runtime, staged.request, guardTargets);
         if (JSON.stringify(validated) !== JSON.stringify(staged.request)) {
           throw new Error("Directory governance changed. Stage a fresh plan.");
         }

@@ -130,8 +130,12 @@ export class FileExecutor {
     };
   }
 
-  previewVaultBatch(request: VaultBatchRequest, roots?: VaultSourceRoots): Promise<VaultBatchPlan> {
-    return prepareVaultBatch(request, this.vaultScope(roots));
+  previewVaultBatch(
+    request: VaultBatchRequest,
+    roots?: VaultSourceRoots,
+    txId?: string,
+  ): Promise<VaultBatchPlan> {
+    return prepareVaultBatch(request, this.vaultScope(roots), txId);
   }
 
   executeVaultBatch(plan: VaultBatchPlan, roots?: VaultSourceRoots): Promise<TransactionRecord> {

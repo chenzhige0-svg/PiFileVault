@@ -9,6 +9,7 @@ import {
   type FeedbackEvent,
   type FileProfile,
   type LoadedConfig,
+  type PreferenceRecord,
 } from "@pifv/shared";
 import type { Ledger } from "@pifv/fs-guard";
 
@@ -19,6 +20,24 @@ export interface PromotedRule {
   targetDir: string;
   sampleCount: number;
   sampleFileNames: string[];
+}
+
+export interface ProjectProposalInput {
+  preference: PreferenceRecord;
+  samples: FeedbackEvent[];
+  threshold: number;
+}
+
+export interface ProjectProposalResult {
+  handled: boolean;
+  /** Human-readable destination, e.g. `project-library:lib_...` preview id. */
+  file?: string;
+  ruleId?: string;
+}
+
+/** Injected by the host so pipeline never imports the project-library server. */
+export interface ProjectProposalSink {
+  propose(input: ProjectProposalInput): Promise<ProjectProposalResult>;
 }
 
 function describeSamples(samples: FeedbackEvent[]): string {
@@ -35,10 +54,15 @@ function describeSamples(samples: FeedbackEvent[]): string {
 export class LearningService {
   private readonly config: LoadedConfig;
   private readonly ledger: Ledger;
+  private projectProposals?: ProjectProposalSink;
 
   constructor(config: LoadedConfig, ledger: Ledger) {
     this.config = config;
     this.ledger = ledger;
+  }
+
+  setProjectProposalSink(sink: ProjectProposalSink | undefined): void {
+    this.projectProposals = sink;
   }
 
   get enabled(): boolean {
@@ -85,6 +109,24 @@ export class LearningService {
       const samples = this.ledger.listFeedbackSamples(preference, 20);
       if (samples.length < threshold) {
         this.ledger.markPreferenceEvaluated(preference.signature, preference.sampleCount);
+        continue;
+      }
+
+      const projectProposal = await this.projectProposals?.propose({
+        preference,
+        samples,
+        threshold,
+      });
+      if (projectProposal?.handled) {
+        this.ledger.markPreferenceProposed(preference.signature);
+        promoted.push({
+          signature: preference.signature,
+          ruleId: projectProposal.ruleId ?? learnedRuleId(preference),
+          file: projectProposal.file ?? "project-library",
+          targetDir: preference.correctedDir,
+          sampleCount: samples.length,
+          sampleFileNames: samples.map((sample) => sample.fileName),
+        });
         continue;
       }
 

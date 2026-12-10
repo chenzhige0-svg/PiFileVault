@@ -218,11 +218,26 @@ describe("server core workflow", () => {
     expect((await jsonData(started)).running).toBe(true);
 
     const status = await fixture.authed("/api/v1/watcher");
-    expect((await jsonData(status)).running).toBe(true);
+    const watcher = await jsonData(status);
+    expect(watcher.running).toBe(true);
+    expect(watcher.sourceIds).toEqual(["test-source"]);
+    expect(watcher.detectedCount).toBe(0);
+    expect(watcher.stabilityMs).toBe(100);
+    expect(watcher.concurrency).toBe(2);
+
+    const systemStatus = await jsonData(await fixture.authed("/api/v1/status"));
+    expect(jsonProp(systemStatus, "watcher")).toMatchObject({
+      sourceIds: ["test-source"],
+      detectedCount: 0,
+      stabilityMs: 100,
+      concurrency: 2,
+    });
 
     const stopped = await post(fixture, "/api/v1/watcher/stop");
     expect(stopped.status).toBe(200);
-    expect((await jsonData(stopped)).running).toBe(false);
+    const stoppedData = await jsonData(stopped);
+    expect(stoppedData.running).toBe(false);
+    expect(stoppedData.sourceIds).toEqual([]);
   });
 
   it("hot-mounts a published custom source without restarting the watcher", async () => {

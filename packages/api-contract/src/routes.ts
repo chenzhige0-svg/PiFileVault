@@ -1,27 +1,23 @@
 import { z } from "zod";
 
 import { CACHE_ROUTES } from "./cache-routes.js";
+import { CONFIG_ROUTES } from "./config-routes.js";
+import { COPILOT_ROUTES } from "./copilot-routes.js";
 import { PagedDataSchema, PaginationQuerySchema } from "./envelope.js";
 import { L4_ROUTES } from "./l4-routes.js";
+import { LIBRARY_ROUTES } from "./library-routes.js";
 import { RULE_ROUTES } from "./rule-routes.js";
 import {
   ApplyPlanRequestSchema,
   ApplyPlanResponseSchema,
   BatchReviewApprovalResultSchema,
-  ConfigPatchRequestSchema,
-  ConfigResponseSchema,
-  CopilotDeleteSessionResponseSchema,
-  CopilotMessageRequestSchema,
-  CopilotMessageResponseSchema,
-  CopilotSessionSchema,
-  CreateCopilotSessionRequestSchema,
   CreatePlanRequestSchema,
-  CreateSourceRequestSchema,
   DaemonReloadRequestSchema,
   DaemonReloadResponseSchema,
   DeletePlanResponseSchema,
   FeedbackEventSchema,
   FeedbackQuerySchema,
+  FileDetailResponseSchema,
   FileIndexRowSchema,
   FilePreviewQuerySchema,
   FilePreviewResponseSchema,
@@ -41,7 +37,6 @@ import {
   QueueStatsSchema,
   QueueTaskDeleteResponseSchema,
   ReconcileReportSchema,
-  ResolveCopilotApprovalRequestSchema,
   ReviewBatchRequestSchema,
   ReviewItemSchema,
   ReviewMoveRequestSchema,
@@ -53,21 +48,16 @@ import {
   ScaffoldSkillResultSchema,
   SkillsListResponseSchema,
   SkillValidationResultSchema,
-  SourceMutationResponseSchema,
-  SourcesListResponseSchema,
   StartScanRequestSchema,
   StatusResponseSchema,
   StoredPlanSchema,
   StreamTicketRequestSchema,
   StreamTicketResponseSchema,
   TaskQueueEntrySchema,
-  TaxonomyResponseSchema,
   TransactionRecordSchema,
   TransactionsQuerySchema,
   UndoRequestSchema,
   UndoResultSchema,
-  UpdateSourceRequestSchema,
-  UpdateTaxonomyRequestSchema,
   ValidateSkillRequestSchema,
   VaultTreeQueryInputSchema,
   VaultTreeResponseSchema,
@@ -101,18 +91,9 @@ export const TaskIdParamsSchema = z.object({
 
 export { RuleIdParamsSchema } from "./rule-routes.js";
 
-export const SourceIdParamsSchema = z.object({
-  id: z.string().min(1),
-});
+export { SourceIdParamsSchema } from "./config-routes.js";
 
-export const CopilotSessionIdParamsSchema = z.object({
-  sessionId: z.string().min(1),
-});
-
-export const CopilotApprovalParamsSchema = z.object({
-  sessionId: z.string().min(1),
-  approvalId: z.string().min(1),
-});
+export { CopilotApprovalParamsSchema, CopilotSessionIdParamsSchema } from "./copilot-routes.js";
 
 // ---------------------------------------------------------------------------
 // Common list wrappers
@@ -123,9 +104,6 @@ export const JobsListResponseSchema = z.object({
 });
 export const PlansListResponseSchema = z.object({
   items: z.array(StoredPlanSchema),
-});
-export const CopilotSessionsListResponseSchema = z.object({
-  items: z.array(CopilotSessionSchema),
 });
 export const ReviewsListResponseSchema = PagedDataSchema(ReviewItemSchema);
 export const FilesListResponseSchema = PagedDataSchema(FileIndexRowSchema);
@@ -142,7 +120,7 @@ export const QueueFailedResponseSchema = PagedDataSchema(TaskQueueEntrySchema).e
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 export type RouteAuthMode = "none" | "bearer" | "bearer-or-ticket" | "l4-ingest";
-export type RouteResponseKind = "envelope" | "raw-json" | "sse" | "preview";
+export type RouteResponseKind = "envelope" | "raw-json" | "sse" | "preview" | "text";
 
 export interface RouteContract {
   method: HttpMethod;
@@ -441,13 +419,23 @@ export const API_ROUTES = [
   },
   {
     method: "GET",
+    path: "/api/v1/knowledge/search",
+    operationId: "searchKnowledge",
+    tag: "Vault",
+    summary: "Search the indexed knowledge base with pagination and folder/extension filters",
+    auth: "bearer",
+    query: FilesQuerySchema,
+    response: FilesListResponseSchema,
+  },
+  {
+    method: "GET",
     path: "/api/v1/files/{id}",
     operationId: "getFile",
     tag: "Vault",
-    summary: "Get indexed file metadata by ledger ID",
+    summary: "Get indexed file metadata, related transactions and feedback by ledger ID",
     auth: "bearer",
     params: FileIdParamsSchema,
-    response: FileIndexRowSchema,
+    response: FileDetailResponseSchema,
   },
   {
     method: "GET",
@@ -572,76 +560,7 @@ export const API_ROUTES = [
     response: PreferencesListResponseSchema,
   },
 
-  // Config, Sources & Taxonomy
-  {
-    method: "GET",
-    path: "/api/v1/config",
-    operationId: "getConfig",
-    tag: "Config",
-    summary: "Read current agent configuration and protected read-only field list",
-    auth: "bearer",
-    response: ConfigResponseSchema,
-  },
-  {
-    method: "PATCH",
-    path: "/api/v1/config",
-    operationId: "patchConfig",
-    tag: "Config",
-    summary: "Update safe runtime config fields (rejects protected paths with 403)",
-    auth: "bearer",
-    body: ConfigPatchRequestSchema,
-    response: ConfigResponseSchema,
-  },
-  {
-    method: "GET",
-    path: "/api/v1/sources",
-    operationId: "listSources",
-    tag: "Config",
-    summary: "List configured L1/L2 sources and root directory health",
-    auth: "bearer",
-    response: SourcesListResponseSchema,
-  },
-  {
-    method: "POST",
-    path: "/api/v1/sources",
-    operationId: "createSource",
-    tag: "Config",
-    summary: "Create a new L1/L2 source policy validated by validateSources",
-    auth: "bearer",
-    responseStatus: 201,
-    body: CreateSourceRequestSchema,
-    response: SourceMutationResponseSchema,
-  },
-  {
-    method: "PATCH",
-    path: "/api/v1/sources/{id}",
-    operationId: "updateSource",
-    tag: "Config",
-    summary: "Update an existing source policy validated by validateSources",
-    auth: "bearer",
-    params: SourceIdParamsSchema,
-    body: UpdateSourceRequestSchema,
-    response: SourceMutationResponseSchema,
-  },
-  {
-    method: "GET",
-    path: "/api/v1/taxonomy",
-    operationId: "getTaxonomy",
-    tag: "Config",
-    summary: "Read taxonomy.md",
-    auth: "bearer",
-    response: TaxonomyResponseSchema,
-  },
-  {
-    method: "PUT",
-    path: "/api/v1/taxonomy",
-    operationId: "updateTaxonomy",
-    tag: "Config",
-    summary: "Atomically update taxonomy.md and reload pipeline context",
-    auth: "bearer",
-    body: UpdateTaxonomyRequestSchema,
-    response: TaxonomyResponseSchema,
-  },
+  ...CONFIG_ROUTES,
 
   // Skills & Copilot
   {
@@ -674,80 +593,10 @@ export const API_ROUTES = [
     body: ScaffoldSkillRequestSchema,
     response: ScaffoldSkillResultSchema,
   },
-  {
-    method: "GET",
-    path: "/api/v1/copilot/sessions",
-    operationId: "listCopilotSessions",
-    tag: "Copilot",
-    summary: "List Web Copilot sessions",
-    auth: "bearer",
-    response: CopilotSessionsListResponseSchema,
-  },
-  {
-    method: "POST",
-    path: "/api/v1/copilot/sessions",
-    operationId: "createCopilotSession",
-    tag: "Copilot",
-    summary: "Create a new L3 Web Copilot session",
-    auth: "bearer",
-    responseStatus: 201,
-    body: CreateCopilotSessionRequestSchema,
-    response: CopilotSessionSchema,
-  },
-  {
-    method: "GET",
-    path: "/api/v1/copilot/sessions/{sessionId}",
-    operationId: "getCopilotSession",
-    tag: "Copilot",
-    summary: "Get Web Copilot session state, messages, and pending approvals",
-    auth: "bearer",
-    params: CopilotSessionIdParamsSchema,
-    response: CopilotSessionSchema,
-  },
-  {
-    method: "POST",
-    path: "/api/v1/copilot/sessions/{sessionId}/messages",
-    operationId: "sendCopilotMessage",
-    tag: "Copilot",
-    summary: "Send a user prompt to Copilot (JSON response or SSE stream with ?stream / stream=true)",
-    auth: "bearer",
-    params: CopilotSessionIdParamsSchema,
-    body: CopilotMessageRequestSchema,
-    response: CopilotMessageResponseSchema,
-  },
-  {
-    method: "POST",
-    path: "/api/v1/copilot/sessions/{sessionId}/approvals/{approvalId}",
-    operationId: "resolveCopilotApproval",
-    tag: "Copilot",
-    summary: "Approve or deny a pending mutating tool call in Copilot",
-    auth: "bearer",
-    params: CopilotApprovalParamsSchema,
-    body: ResolveCopilotApprovalRequestSchema,
-    response: CopilotSessionSchema,
-  },
-  {
-    method: "POST",
-    path: "/api/v1/copilot/sessions/{sessionId}/abort",
-    operationId: "abortCopilotSession",
-    tag: "Copilot",
-    summary: "Abort the currently active turn in a Copilot session",
-    auth: "bearer",
-    params: CopilotSessionIdParamsSchema,
-    response: CopilotSessionSchema,
-  },
-  {
-    method: "DELETE",
-    path: "/api/v1/copilot/sessions/{sessionId}",
-    operationId: "deleteCopilotSession",
-    tag: "Copilot",
-    summary: "Close and remove an in-memory Copilot session",
-    auth: "bearer",
-    params: CopilotSessionIdParamsSchema,
-    response: CopilotDeleteSessionResponseSchema,
-  },
+  ...COPILOT_ROUTES,
   ...CACHE_ROUTES,
   ...L4_ROUTES,
+  ...LIBRARY_ROUTES,
   {
     method: "GET",
     path: "/api/v1/events",

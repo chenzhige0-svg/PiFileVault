@@ -9,7 +9,7 @@
  * Tool bodies themselves live in `l3-tools.ts`, shared with the Web Copilot.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ignoreExpectedError, type RouterMode } from "@pifv/shared";
+import { ignoreExpectedError, type GuardMode, type RouterMode } from "@pifv/shared";
 import type { PifvContextSnapshot, PipelineRuntime } from "@pifv/pipeline";
 
 const CONTEXT_START = "<!-- PIFV_CONTEXT_START -->";
@@ -31,6 +31,8 @@ const MUTATING_TOOLS = new Set([
 
 export interface L3ContextDeps {
   runtimeFor: (mode: RouterMode) => Promise<PipelineRuntime>;
+  /** Fixed for the process lifetime; `/reload` does not change it. */
+  guardMode: GuardMode;
 }
 
 interface ContextBundle {
@@ -82,11 +84,13 @@ export function registerL3Context(pi: ExtensionAPI, deps: L3ContextDeps): L3Cont
 
 export class L3ContextManager {
   private readonly deps: L3ContextDeps;
+  private readonly guardMode: GuardMode;
   private structuralCache?: { at: number; snapshot: PifvContextSnapshot };
   private cache?: ContextBundle;
 
   constructor(deps: L3ContextDeps) {
     this.deps = deps;
+    this.guardMode = deps.guardMode;
   }
 
   register(pi: ExtensionAPI): void {
@@ -156,7 +160,7 @@ export class L3ContextManager {
     const snapshot = keyword
       ? runtime.context.withKeywordCorrections(structural.snapshot, keyword, 12)
       : structural.snapshot;
-    const system = runtime.context.renderSystemPrompt(snapshot);
+    const system = runtime.context.renderSystemPrompt(snapshot, { guardMode: this.guardMode });
     const status = runtime.context.renderStatus(snapshot);
     this.cache = {
       at: structural.at,

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, link, mkdir, open, rename, rm, rmdir } from "node:fs/promises";
+import { copyFile, link, mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -17,6 +17,7 @@ import type { Ledger } from "./ledger/ledger.js";
 import type { VaultIndexChange } from "./ledger/vault-index.js";
 import { resolveDirectPath } from "./paths.js";
 import {
+  artifactContentFor,
   batchSource,
   prepareVaultBatch,
   statIfPresent,
@@ -28,6 +29,35 @@ import {
 function required(value: string | undefined): string {
   if (!value) throw new FsGuardError("OP_FAILED", "Vault batch operation is missing a path or hash");
   return value;
+}
+
+/**
+ * mkdir operations are a property of the current workspace, not of the user's
+ * approved action set: a sibling fs-guard transaction may already have created
+ * a shared parent between preview and approval. Compare the executable actions
+ * and allow the current plan to omit now-satisfied mkdir steps.
+ */
+function batchSignature(record: TransactionRecord): string {
+  return JSON.stringify({
+    txId: record.txId,
+    createdAt: record.createdAt,
+    dryRun: record.dryRun,
+    status: record.status,
+    adapterId: record.adapterId,
+    sourceId: record.sourceId,
+    project: record.project,
+    notes: record.notes,
+    operations: record.operations
+      .filter((operation) => operation.type !== "mkdir")
+      .map((operation) => ({
+        type: operation.type,
+        strategy: operation.strategy,
+        srcPath: operation.srcPath,
+        dstPath: operation.dstPath,
+        hashBefore: operation.hashBefore,
+        hashAfter: operation.hashAfter,
+      })),
+  });
 }
 
 async function checkHash(file: string, expected: string): Promise<void> {
@@ -145,6 +175,13 @@ export class VaultBatchExecutor {
   private async applyOperation(plan: VaultBatchPlan, op: OperationRecord): Promise<Rollback> {
     if (op.type === "mkdir") {
       const dir = await this.path(required(op.dstPath), false);
+      const info = await statIfPresent(dir);
+      if (info) {
+        if (!info.isDirectory() || info.isSymbolicLink()) {
+          throw new FsGuardError("DEST_EXISTS", `Expected a directory but found another entry: ${dir}`);
+        }
+        return () => Promise.resolve();
+      }
       await mkdir(dir);
       return () => rmdir(dir);
     }
@@ -158,13 +195,17 @@ export class VaultBatchExecutor {
     const target = await this.path(required(op.dstPath), false);
     const hash = required(op.hashAfter);
     if (op.type === "write-artifact" && plan.request.kind === "artifact") {
+      const content = artifactContentFor(plan.request, target);
+      if (content === undefined) {
+        throw new FsGuardError("OP_FAILED", `Artifact payload is missing for ${target}`);
+      }
       const backup = op.srcPath ? await this.path(op.srcPath, false) : undefined;
       if (backup && op.hashBefore) {
         await checkHash(target, op.hashBefore);
         await mkdir(path.dirname(backup), { recursive: true });
         await publishCopy(target, backup, op.hashBefore);
       }
-      await publishText(target, plan.request.artifact.content, op.hashBefore);
+      await publishText(target, content, op.hashBefore);
       this.recordMutation(target);
       return async () => {
         await this.reverseOutput(plan.record, op, "rollback");
@@ -260,7 +301,7 @@ export class VaultBatchExecutor {
     if (previous?.adapterId === VAULT_BATCH_ADAPTER && previous.status === "applied") return previous;
     if (previous) throw new Error(`Batch ${txId} is ${previous.status}; stage a fresh plan`);
     const current = await prepareVaultBatch(plan.request, this.scope, txId, createdAt);
-    if (JSON.stringify(current.record) !== JSON.stringify(plan.record)) {
+    if (batchSignature(current.record) !== batchSignature(plan.record)) {
       throw new FsGuardError(
         "SOURCE_CHANGED",
         "A source, target or cleanup directory changed. Stage a fresh plan.",
@@ -323,10 +364,21 @@ export class VaultBatchExecutor {
         if (op.type === "remove-empty-dir" || op.type === "mkdir") {
           const dir = await this.path(required(op.srcPath ?? op.dstPath), false);
           if (op.type === "remove-empty-dir") {
-            await mkdir(dir);
-            rollbacks.push(() => rmdir(dir));
-            restored.push(dir);
+            if (!(await statIfPresent(dir))) {
+              await mkdir(dir);
+              rollbacks.push(() => rmdir(dir));
+              restored.push(dir);
+            }
           } else {
+            const info = await statIfPresent(dir);
+            if (!info) continue;
+            if (!info.isDirectory()) {
+              throw new FsGuardError("INVALID_PATH", `Expected a directory during undo: ${dir}`);
+            }
+            const children = await readdir(dir);
+            // A later batch or the user may have added files below this
+            // directory. Leave it in place instead of deleting their data.
+            if (children.length > 0) continue;
             await rmdir(dir);
             rollbacks.push(() => mkdir(dir));
           }

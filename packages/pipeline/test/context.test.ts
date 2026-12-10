@@ -103,6 +103,27 @@ describe("shared L1/L2/L3 context assembler", () => {
     expect(matched.corrections[0]?.fileName).toBe("invoice-2025.pdf");
   });
 
+  it("renders the operating procedure for the selected guard mode", async () => {
+    env = await createTestEnvironment(tempDir);
+    const activeEnv = env;
+    const assembler = new ContextAssembler(activeEnv.config, activeEnv.ledger);
+
+    const snapshot = await assembler.snapshot();
+    expect(assembler.renderSystemPrompt(snapshot)).toContain("Never bypass fs-guard");
+    expect(assembler.renderSystemPrompt(snapshot, { guardMode: "safe" })).toContain("Never bypass fs-guard");
+
+    const dev = assembler.renderSystemPrompt(snapshot, { guardMode: "dev" });
+    expect(dev).not.toContain("Never bypass fs-guard");
+    expect(dev).toContain("may edit any file inside the repository");
+
+    const unrestricted = assembler.renderSystemPrompt(snapshot, { guardMode: "unrestricted" });
+    expect(unrestricted).not.toContain("Never bypass fs-guard");
+    expect(unrestricted).toContain("not ledger-tracked");
+    expect(unrestricted).toContain("cannot be undone");
+    expect(unrestricted).toContain("plan_batch");
+    expect(unrestricted).toContain("resolve_review");
+  });
+
   it("feeds source policy, metadata, warnings and recalled corrections into the router prompt", async () => {
     env = await createTestEnvironment(tempDir);
     env.ledger.recordFeedback({

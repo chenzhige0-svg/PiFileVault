@@ -93,15 +93,21 @@ extraction:
   maxPreviewChars: 2000
 
 router:
-  # mock keeps offline development free and deterministic. Pass --router pi to
-  # use the real pi SDK router.
-  mode: mock
+  # pi calls the configured model for Tier-2 classification, and new Web
+  # Copilot sessions follow the same mode. Pass --router mock for offline work.
+  mode: pi
   pi:
     command: pi
     args: []
-    # provider/model are optional; omit them to use pi's configured default.
-    # provider: anthropic
-    # model: claude-sonnet-4-5
+    # DeepSeek V4.1 Flash through the official OpenAI-compatible endpoint.
+    # config/models.json reads the credential from PIFV_PI_API_KEY, which the
+    # CLI loads from the gitignored .env file. Never put a key here:
+    # GET /api/v1/config returns this file to the browser.
+    provider: deepseek
+    model: deepseek-flash
+    #
+    # Other OpenAI-compatible gateway: change baseUrl/model in config/models.json
+    # and switch these two lines to that provider's id/model.
     timeoutMs: 180000
     # The SDK host always starts a fresh in-memory session per file, so the
     # model runtime stays warm while transcripts and tool roots stay isolated.

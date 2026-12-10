@@ -9,6 +9,8 @@ import type {
   SourceStrategy,
 } from "@pifv/shared";
 
+import type { SubmitTargetPolicy } from "./submit-target.js";
+
 export interface RouterDirectoryPolicy extends DirectoryGovernanceConfig {
   /** Directory under the sandbox root that holds archived files. */
   workspaceDir: string;
@@ -121,6 +123,8 @@ export interface PiSessionEvent {
   message?: {
     role?: string;
     content?: string | Array<{ type?: string; text?: string }>;
+    stopReason?: string;
+    errorMessage?: string;
   };
 }
 
@@ -143,6 +147,10 @@ export interface PiSessionHandle {
   /** Structured plan from pifv_submit_plan, when the model used the tool. */
   getSubmittedPlan?(): unknown;
   getStats?(): PiSessionStats | undefined | Promise<PiSessionStats | undefined>;
+  /** Persisted pi transcript, once the session has produced a message. */
+  getSessionFile?(): string | undefined;
+  /** Summarize the live model context in place. */
+  compact?(instructions?: string): Promise<void>;
   dispose(): void;
 }
 
@@ -183,6 +191,14 @@ export interface PiSessionRequest {
   searchLedger?: RouterLedgerSearchFn;
   /** Shared Python sidecar pool for deep document/office/archive/image probes. */
   sidecarPool?: PythonSidecarPool;
+  /** Runtime workspace policy used to validate pifv_submit_plan before acceptance. */
+  targetPolicy?: SubmitTargetPolicy;
+  /**
+   * Persistent transcript location. `file` resumes that JSONL transcript,
+   * `dir` alone starts a new one in that directory, and omitting both keeps
+   * the session in memory (router default).
+   */
+  session?: { dir: string; file?: string };
 }
 
 export interface PiSessionFactory {

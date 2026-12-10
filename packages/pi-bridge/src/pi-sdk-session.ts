@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type * as PiCodingAgent from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
@@ -18,6 +20,7 @@ import {
 import { ROUTER_TOOL_NAMES } from "./router-tool-names.js";
 import { createRouterTools } from "./router-tools.js";
 import { withRouterContext, type RouterToolContext } from "./router-roots.js";
+import type { SubmitTargetPolicy } from "./submit-target.js";
 
 type PiModule = typeof PiCodingAgent;
 type ModelRuntimeInstance = Awaited<ReturnType<PiModule["ModelRuntime"]["create"]>>;
@@ -85,6 +88,7 @@ async function createEnvironment(
   config: PiRouterConfig,
   cwd: string,
   skillRoots: readonly string[],
+  configDir: string | undefined,
 ): Promise<SdkEnvironment> {
   const pi = await loadPiModule();
   const agentDir = pi.getAgentDir();
@@ -106,7 +110,19 @@ async function createEnvironment(
   });
   await resourceLoader.reload();
 
-  const modelRuntime = await pi.ModelRuntime.create({});
+  // Without configDir the runtime keeps reading pi's global models.json. With
+  // it, <configDir>/models.json supplies project providers; pi treats a missing
+  // file as an empty config, so local pi auth still applies.
+  const modelRuntime = await pi.ModelRuntime.create(
+    configDir ? { modelsPath: path.join(configDir, "models.json") } : {},
+  );
+  // A project .env credential must win over whatever pi has stored globally.
+  // setRuntimeApiKey installs an in-memory override, so the key is not copied
+  // into auth.json or any committed file.
+  const runtimeApiKey = process.env.PIFV_PI_API_KEY?.trim();
+  if (runtimeApiKey && config.provider) {
+    await modelRuntime.setRuntimeApiKey(config.provider, runtimeApiKey);
+  }
   const resolved = pi.resolveCliModel({
     ...(config.provider ? { cliProvider: config.provider } : {}),
     ...(config.model ? { cliModel: config.model } : {}),
@@ -152,18 +168,29 @@ interface SubmissionBox {
 export interface PiSdkSessionFactoryOptions {
   /** Skill directories loaded into every session's system prompt. */
   skillRoots?: string[];
+  /**
+   * Project config directory. When set, pi loads <configDir>/models.json so a
+   * repository can ship its provider gateway without touching the user's
+   * global pi config. Keys stay out of the file via "$ENV_NAME" interpolation.
+   */
+  configDir?: string;
 }
 
 /**
  * The same confined surface as router-tools.ts, scoped per
  * classification so read roots, ledger search and the sidecar pool stay isolated.
  */
-function createSdkRouterTools(context: RouterToolContext, submission: SubmissionBox): ToolDefinition[] {
+function createSdkRouterTools(
+  context: RouterToolContext,
+  submission: SubmissionBox,
+  targetPolicy: SubmitTargetPolicy | undefined,
+): ToolDefinition[] {
   return createRouterTools({
     runScoped: (operation) => withRouterContext(context, operation),
     onSubmitPlan: (plan) => {
       submission.plan = plan;
     },
+    ...(targetPolicy ? { targetPolicy } : {}),
   });
 }
 
@@ -202,6 +229,14 @@ class SdkSessionHandle implements PiSessionHandle {
     return { tokens: { ...stats.tokens }, cost: stats.cost };
   }
 
+  getSessionFile(): string | undefined {
+    return this.session.sessionFile;
+  }
+
+  async compact(instructions?: string): Promise<void> {
+    await this.session.compact(instructions);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -232,12 +267,13 @@ export function createPiSdkSessionFactory(
   options: PiSdkSessionFactoryOptions = {},
 ): PiSessionFactory {
   const skillRoots = options.skillRoots ?? [];
+  const configDir = options.configDir;
   let environment: Promise<SdkEnvironment> | undefined;
   let closed = false;
 
   const getEnvironment = (): Promise<SdkEnvironment> => {
     if (!environment) {
-      environment = createEnvironment(config, cwd, skillRoots).catch((error: unknown) => {
+      environment = createEnvironment(config, cwd, skillRoots, configDir).catch((error: unknown) => {
         environment = undefined;
         throw error;
       });
@@ -251,7 +287,14 @@ export function createPiSdkSessionFactory(
     const submission: SubmissionBox = {};
     const toolContext = buildToolContext(request);
     const l3Session = request.customTools !== undefined;
-    const customTools = request.tools ? createSdkRouterTools(toolContext, submission) : request.customTools;
+    const customTools = request.tools
+      ? createSdkRouterTools(toolContext, submission, request.targetPolicy)
+      : request.customTools;
+    const sessionManager = request.session?.file
+      ? env.pi.SessionManager.open(request.session.file, request.session.dir, cwd)
+      : request.session?.dir
+        ? env.pi.SessionManager.create(cwd, request.session.dir)
+        : env.pi.SessionManager.inMemory(cwd);
 
     const { session } = await env.pi.createAgentSession({
       cwd,
@@ -259,7 +302,7 @@ export function createPiSdkSessionFactory(
       ...(env.model ? { model: env.model } : {}),
       settingsManager: env.settingsManager,
       resourceLoader: withSystemPrompt(env.resourceLoader, request.systemPrompt),
-      sessionManager: env.pi.SessionManager.inMemory(cwd),
+      sessionManager,
       noTools: request.tools || l3Session ? "builtin" : "all",
       ...(request.tools ? { tools: [...ROUTER_TOOL_NAMES] } : {}),
       excludeTools: MCP_EXCLUDE_PATTERNS,

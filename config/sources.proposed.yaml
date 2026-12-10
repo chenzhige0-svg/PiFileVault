@@ -1,0 +1,20 @@
+sources:
+  - id: l2-pictures-ppt
+    kind: l2
+    adapter: declarative
+    root: C:\Users\lenovo\Pictures\ppt
+    strategy: index-only
+    enabled: true
+    software: Pictures PPT
+    maxDepth: 3
+    ignoreExtensions:
+      - .sqlite
+      - .sqlite3
+      - .sqlite-wal
+      - .sqlite-shm
+      - .sqlite3-wal
+      - .sqlite3-shm
+      - .ldb
+    ignoreNamePatterns: []
+    role: mixed
+    hardlinkFallback: fail

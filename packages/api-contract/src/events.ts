@@ -1,5 +1,20 @@
 import { z } from "zod";
 
+export const ProjectLibrarySessionContextSchema = z.object({
+  kind: z.literal("project-library"),
+  sourceId: z.string().min(1).max(160).describe("Configured source that owns the project"),
+  projectPath: z.string().min(1).max(600).describe("POSIX project path relative to the source root"),
+  libraryId: z.string().min(1).max(160).optional().describe("Bound library for import/rules sessions"),
+});
+
+export const ProjectLibraryApprovalContextSchema = ProjectLibrarySessionContextSchema.extend({
+  previewId: z.string().min(1).describe("Immutable preview this approval card is bound to"),
+  action: z.enum(["create", "rules", "import"]).describe("Library action the preview will execute"),
+});
+
+export type ProjectLibrarySessionContext = z.infer<typeof ProjectLibrarySessionContextSchema>;
+export type ProjectLibraryApprovalContext = z.infer<typeof ProjectLibraryApprovalContextSchema>;
+
 export const CopilotApprovalRequestSchema = z.object({
   id: z.string().min(1),
   toolName: z.string().min(1),
@@ -7,6 +22,9 @@ export const CopilotApprovalRequestSchema = z.object({
   input: z.record(z.string(), z.unknown()),
   createdAt: z.number().int().min(0),
   status: z.enum(["pending", "approved", "denied"]),
+  context: ProjectLibraryApprovalContextSchema.optional().describe(
+    "Structured library/preview binding; absent on ordinary approvals",
+  ),
   decisionReason: z.string().optional(),
   resolvedAt: z.number().int().min(0).optional(),
 });
@@ -300,6 +318,20 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
       skipped: z.number().int().min(0),
       failed: z.number().int().min(0),
       truncated: z.boolean(),
+    }),
+  }),
+  z.object({
+    id: z.string().min(1),
+    type: z.literal("library.updated"),
+    timestamp: z.number().int().min(0),
+    payload: z.object({
+      libraryId: z.string().optional(),
+      previewId: z.string().min(1),
+      kind: z.enum(["create", "idea", "binding", "intake", "rules", "import"]),
+      status: z.enum(["pending", "approved", "applied", "failed", "rejected", "expired"]),
+      executionState: z.enum(["pending", "running", "applied", "failed"]),
+      txId: z.string().optional(),
+      error: z.string().optional(),
     }),
   }),
   z.object({

@@ -81,4 +81,43 @@ describe("_Review resolution provenance", () => {
       entryClass: "asset",
     });
   });
+
+  it("exposes provenance, size and preview metadata for pending review items", async () => {
+    const router: SemanticRouter = {
+      id: "mock",
+      classify: (input) =>
+        Promise.resolve({
+          sourcePath: input.profile.path,
+          targetDir: "Workspace/Documents/Text",
+          category: "Documents/Text",
+          confidence: 0.2,
+          strategy: "move",
+          reasons: ["unsure"],
+          tags: [],
+          review: true,
+          router: "mock",
+        }),
+    };
+    env = await createTestEnvironment(tempDir, { router });
+
+    const file = path.join(env.sourceRoot, "quarterly-notes.txt");
+    const body = "quarterly planning notes for the finance team";
+    await writeFile(file, body, "utf8");
+
+    const processed = mustProcess(await env.pipeline.process(file));
+    expect(processed.record.review).toBe(true);
+
+    const items = await env.review.list(20);
+    expect(items).toHaveLength(1);
+    const item = items[0];
+    if (!item) throw new Error("Expected a pending review item");
+    expect(item.txId).toBe(processed.record.txId);
+    expect(item.sourceId).toBe("test-source");
+    expect(item.summary).toBe(processed.record.summary);
+    expect(item.summary).toBeTruthy();
+    expect(item.textPreview).toContain("quarterly planning notes");
+    expect(item.size).toBe(Buffer.byteLength(body, "utf8"));
+    expect(item.exists).toBe(true);
+    expect(item.fileId).toBeUndefined();
+  });
 });

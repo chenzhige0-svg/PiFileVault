@@ -20,6 +20,9 @@ const PLATFORMS: Array<{ match: RegExp; label: string }> = [
 
 const SIDECAR_EXTENSIONS = new Set([".srt", ".vtt", ".description", ".info.json"]);
 
+const SUBTITLE_EXTENSIONS = new Set([".srt", ".vtt"]);
+const SUBTITLE_SUFFIX = /^(?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,19})+$/;
+
 const GENERIC_SEGMENTS = new Set([
   "downloads",
   "download",
@@ -88,6 +91,33 @@ async function siblingSidecars(filePath: string): Promise<string[]> {
     })
     .slice(0, 8)
     .map((name) => path.join(directory, name));
+}
+
+/** Exported so project intake uses exactly the adapter's sidecar rules. */
+export { siblingSidecars };
+
+export function isSubtitleName(name: string): boolean {
+  return SUBTITLE_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
+
+/**
+ * A subtitle belongs to a video when its name starts with the video stem and
+ * every remaining dot-separated token is a language/format suffix such as
+ * `.zh-Hans.srt`. The suffix stays in the filename; nothing is renamed.
+ */
+export function subtitleMatchesStem(videoStem: string, subtitleName: string): boolean {
+  if (!isSubtitleName(subtitleName)) return false;
+  const extension = path.extname(subtitleName);
+  const stemmed = subtitleName.slice(0, subtitleName.length - extension.length);
+  if (stemmed.length <= videoStem.length) return false;
+  if (stemmed.slice(0, videoStem.length).toLowerCase() !== videoStem.toLowerCase()) return false;
+  return SUBTITLE_SUFFIX.test(stemmed.slice(videoStem.length));
+}
+
+/** The `.lang.ext` remainder used for diagnostics and ledger reasons. */
+export function subtitleSuffix(videoStem: string, subtitleName: string): string | undefined {
+  if (!subtitleMatchesStem(videoStem, subtitleName)) return undefined;
+  return subtitleName.slice(videoStem.length);
 }
 
 /**

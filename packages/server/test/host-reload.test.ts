@@ -71,7 +71,7 @@ describe("server host router reload", () => {
     }
   });
 
-  it("applies the latest router.mode to runtime, watcher, scans and new Copilot sessions", async () => {
+  it("applies the latest router.mode to runtime, watcher and scans", async () => {
     fixture = await createServerFixture({ runtimeFactory: controllableRuntimeFactory() });
     const initialRuntime = fixture.host.runtime;
     expect(initialRuntime.router.id).toBe("mock");
@@ -124,6 +124,25 @@ describe("server host router reload", () => {
     expect(messageResponse.status).toBe(200);
     const reply = jsonProp(await jsonData(messageResponse), "reply");
     expect(jsonStr(reply, "content")).toContain("mock copilot");
+  });
+
+  it("derives new Copilot sessions from the reloaded router mode", async () => {
+    fixture = await createServerFixture({
+      copilotDriver: null,
+      runtimeFactory: controllableRuntimeFactory(),
+    });
+
+    const initial = await post(fixture, "/api/v1/copilot/sessions", {});
+    expect((await jsonData(initial)).driver).toBe("mock");
+
+    const patched = await patch(fixture, "/api/v1/config", { router: { mode: "pi" } });
+    expect(patched.status).toBe(200);
+
+    const afterReload = await post(fixture, "/api/v1/copilot/sessions", {});
+    expect((await jsonData(afterReload)).driver).toBe("pi");
+
+    const pinned = await post(fixture, "/api/v1/copilot/sessions", { driver: "mock" });
+    expect((await jsonData(pinned)).driver).toBe("mock");
   });
 
   it("keeps an explicit router override above PATCH /config changes", async () => {

@@ -61,6 +61,12 @@ export interface DiscoveredSkill {
   id: string;
   dir: string;
   skillFile: string;
+  /** Frontmatter name when the skill parsed cleanly. */
+  name?: string;
+  /** Frontmatter description used by the Settings UI. */
+  description?: string;
+  /** False when validation reports errors; omitted when validation threw. */
+  valid?: boolean;
 }
 
 export interface ScaffoldSkillOptions {

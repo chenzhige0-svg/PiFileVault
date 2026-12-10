@@ -1,8 +1,8 @@
 import { assessUntrustedContent, wrapUntrustedText, type PiRouterConfig } from "@pifv/shared";
 import { createPiSdkSessionFactory } from "./pi-sdk-session.js";
 
-export function createStructuredExtractor(config: PiRouterConfig, cwd: string) {
-  const createSession = createPiSdkSessionFactory(config, cwd);
+export function createStructuredExtractor(config: PiRouterConfig, cwd: string, configDir?: string) {
+  const createSession = createPiSdkSessionFactory(config, cwd, configDir ? { configDir } : {});
 
   return async (document: string, schema: object, signal?: AbortSignal): Promise<unknown> => {
     if (assessUntrustedContent(document).risk === "high")

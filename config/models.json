@@ -1,0 +1,19 @@
+{
+  // DeepSeek official OpenAI-compatible endpoint. The key is NOT stored here:
+  // it lives in the gitignored .env file as PIFV_PI_API_KEY and is interpolated
+  // at request time. Keeping only the variable name means this committed file
+  // never contains a credential.
+  //
+  // This provider entry deliberately omits "models": pi keeps the built-in
+  // deepseek catalog (including DeepSeek V4.1 Flash) and only overrides the
+  // endpoint and the credential source. The SDK also installs PIFV_PI_API_KEY
+  // as an in-memory runtime key, so it wins over pi's global auth.json.
+  "providers": {
+    "deepseek": {
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com",
+      "api": "openai-completions",
+      "apiKey": "$PIFV_PI_API_KEY"
+    }
+  }
+}

@@ -2,7 +2,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { ConfigError, SourcePolicySchema, appendProposedRule, loadProjectConfig } from "@pifv/shared";
+import {
+  ConfigError,
+  SourcePolicySchema,
+  appendProposedRule,
+  loadProjectConfig,
+  removeSourceConfig,
+} from "@pifv/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 function yamlPath(value: string): string {
@@ -308,5 +314,44 @@ describe("source depth safety", () => {
     );
 
     await expect(loadProjectConfig({ configDir })).rejects.toThrow(/cache-store sources are audit-only/);
+  });
+
+  it("removes one source registration and keeps the rest of sources.yaml valid", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    const sourcesFile = path.join(configDir, "sources.yaml");
+    const existing = await readFile(sourcesFile, "utf8");
+    await writeFile(
+      sourcesFile,
+      `${existing}  - id: vault
+    kind: l2
+    adapter: knowledge-vault
+    role: asset
+    root: '${yamlPath(path.join(tempDir, "vault"))}'
+    strategy: index-only
+`,
+      "utf8",
+    );
+
+    const result = await removeSourceConfig(configDir, "inbox");
+    expect(result.deleted).toBe(true);
+    expect(result.id).toBe("inbox");
+    expect(result.file).toBe(sourcesFile);
+    expect(result.sources.map((source) => source.id)).toEqual(["vault"]);
+
+    const text = await readFile(sourcesFile, "utf8");
+    expect(text).not.toContain("id: inbox");
+
+    const reloaded = await loadProjectConfig({ configDir });
+    expect(reloaded.sources.sources.map((source) => source.id)).toEqual(["vault"]);
+  });
+
+  it("rejects deleting an unknown source with a NOT_FOUND config error", async () => {
+    const configDir = await writeConfig(tempDir, { maxDepth: 0, strategy: "move" });
+    await expect(removeSourceConfig(configDir, "missing-source")).rejects.toMatchObject({
+      name: "ConfigError",
+      code: "NOT_FOUND",
+    });
+    const reloaded = await loadProjectConfig({ configDir });
+    expect(reloaded.sources.sources.map((source) => source.id)).toEqual(["inbox"]);
   });
 });

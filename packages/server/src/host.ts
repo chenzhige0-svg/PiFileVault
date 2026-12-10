@@ -13,23 +13,22 @@ import {
   type RouterMode,
 } from "@pifv/shared";
 import { PlanStore, createRuntime, type PipelineRuntime, type RuntimeOptions } from "@pifv/pipeline";
-import {
-  createL3ToolDefinitions,
-  errorText as l3ErrorText,
-  resolveInputPath as l3ResolveInputPath,
-  toolText as l3Text,
-  type L3Mutation,
-  type L3ToolDeps,
-} from "@pifv/pi-file-tools";
+import { createL3ToolDefinitions, type L3Mutation, type L3ToolDeps } from "@pifv/pi-file-tools";
+import type { createPiSdkSessionFactory } from "@pifv/pi-bridge";
 import type { CopilotDriver } from "@pifv/api-contract";
 
 import { AuthService } from "./auth.js";
 import { CopilotManager } from "./copilot-manager.js";
 import { DaemonSync } from "./daemon-sync.js";
 import { EventBus } from "./event-bus.js";
+import { buildHostL3Deps } from "./host-l3-deps.js";
+import { attachProjectOwnership } from "./host-ownership.js";
 import { JobManager } from "./job-manager.js";
 import { L4Manager } from "./l4-manager.js";
 import { applyStoredPlan } from "./plans.js";
+import { ProjectLibraryService } from "./project-library-service.js";
+import { ProjectLibraryStore } from "./project-library-store.js";
+import { createProjectLibraryToolBridge } from "./project-library-tool-bridge.js";
 import { WatcherController } from "./watcher-controller.js";
 
 export interface ServerHostOptions {
@@ -48,6 +47,12 @@ export interface ServerHostOptions {
   /** Test seam; defaults to @pifv/pipeline createRuntime. */
   runtimeFactory?: (config: LoadedConfig, options: RuntimeOptions) => Promise<PipelineRuntime>;
   retryIntervalMs?: number;
+  /** Test seam; production uses the pi TypeScript SDK. */
+  piSessionFactory?: typeof createPiSdkSessionFactory;
+  projectLibrary?: {
+    previewTtlMs?: number;
+    maxBatchFiles?: number;
+  };
   l4?: {
     reconcileIntervalMs?: number;
     credentialTtlMs?: number;
@@ -76,6 +81,7 @@ export class ServerHost {
   readonly jobs: JobManager;
   readonly copilot: CopilotManager;
   readonly l4: L4Manager;
+  readonly libraries: ProjectLibraryService;
 
   config: LoadedConfig;
   runtime: PipelineRuntime;
@@ -89,6 +95,7 @@ export class ServerHost {
   ) => Promise<PipelineRuntime>;
   private readonly secondaryRuntimes = new Map<RouterMode, Promise<PipelineRuntime>>();
   private readonly daemonSync: DaemonSync;
+  private readonly libraryStore: ProjectLibraryStore;
   private reloadChain: Promise<void> = Promise.resolve();
   private closed = false;
 
@@ -135,11 +142,35 @@ export class ServerHost {
       events: this.events,
       ...(options.l4 ?? {}),
     });
+    const workspaceRoot = path.join(this.config.agent.sandbox.root, this.config.agent.sandbox.workspaceDir);
+    this.libraryStore = new ProjectLibraryStore({
+      workspaceRoot,
+      executor: () => this.runtime.executor,
+      ledger: () => this.runtime.ledger,
+    });
+    this.libraries = new ProjectLibraryService({
+      getRuntime: () => this.runtime,
+      store: this.libraryStore,
+      events: this.events,
+      getSessionContext: (sessionId) => {
+        try {
+          return this.copilot.get(sessionId).context;
+        } catch {
+          return undefined;
+        }
+      },
+      withMutationLock: (operation) => this.runExclusive(operation),
+      ...(options.projectLibrary ? { ...options.projectLibrary } : {}),
+    });
+    this.attachProjectOwnership(this.runtime);
     const l3Tools = createL3ToolDefinitions(this.l3Deps());
     this.copilot = new CopilotManager({
       getRuntime: () => this.runtime,
       events: this.events,
       ...(options.copilotDriver ? { defaultDriver: options.copilotDriver } : {}),
+      getDefaultDriver: () => this.runtime.router.id,
+      ...(options.piSessionFactory ? { piSessionFactory: options.piSessionFactory } : {}),
+      dataDir: path.join(path.dirname(this.config.paths.database), "copilot"),
       applyPlan: (planId, sourcePaths) =>
         this.runExclusive(() => applyStoredPlan(this.runtime, this.planStore, planId, sourcePaths)),
       l3Tools,
@@ -152,26 +183,25 @@ export class ServerHost {
   }
 
   private l3Deps(): L3ToolDeps {
-    return {
-      // Report the router that is actually serving requests, including an
-      // explicit CLI override or a mode applied by the latest reload.
-      config: () =>
-        Promise.resolve({
-          ...this.config,
-          agent: {
-            ...this.config.agent,
-            router: { ...this.config.agent.router, mode: this.runtime.router.id },
-          },
-        }),
+    return buildHostL3Deps({
+      config: this.config,
+      runtime: this.runtime,
       runtimeFor: (mode) => this.runtimeFor(mode),
       planStore: this.planStore,
-      text: l3Text,
-      errorText: l3ErrorText,
-      resolveInputPath: l3ResolveInputPath,
-      withMutationLock: (operation) => this.runExclusive(operation),
+      runExclusive: (operation) => this.runExclusive(operation),
       afterMutation: (mutation) => this.afterL3Mutation(mutation),
       l4: this.l4.toolBridge(),
-    };
+      guardWorkspaceTargets: (paths) => this.libraries.assertManagedTargets(paths),
+      assertUndoAllowed: async (input) => {
+        const transaction = input.txId
+          ? this.runtime.ledger.getTransaction(input.txId)
+          : input.last
+            ? this.runtime.ledger.getLastAppliedTransaction()
+            : undefined;
+        if (transaction) await this.libraries.assertUndoAllowed(transaction);
+      },
+      library: createProjectLibraryToolBridge(this.libraries, this.libraryStore),
+    });
   }
 
   /** Serializes fs mutations with the TUI session through a shared lock file. */
@@ -192,13 +222,24 @@ export class ServerHost {
     const created = this.runtimeFactory(this.config, {
       routerMode: mode,
       onReload: (event) => this.publishReload(event),
-    }).catch((error) => {
-      if (this.secondaryRuntimes.get(mode) === pending) this.secondaryRuntimes.delete(mode);
-      throw error;
-    });
+    })
+      .then((runtime) => this.attachProjectOwnership(runtime))
+      .catch((error) => {
+        if (this.secondaryRuntimes.get(mode) === pending) this.secondaryRuntimes.delete(mode);
+        throw error;
+      });
     const pending = created;
     this.secondaryRuntimes.set(mode, pending);
     return pending;
+  }
+
+  private attachProjectOwnership(runtime: PipelineRuntime): PipelineRuntime {
+    return attachProjectOwnership({
+      runtime,
+      store: this.libraryStore,
+      service: this.libraries,
+      getConfig: () => this.config,
+    });
   }
 
   private publishReload(event: {
@@ -286,6 +327,7 @@ export class ServerHost {
     });
     const host = new ServerHost(options, runtime, events, auth);
     await host.l4.init();
+    await host.copilot.init();
     await host.daemonSync.start();
     return host;
   }
@@ -344,6 +386,7 @@ export class ServerHost {
       routerMode: this.routerModeOverride ?? nextConfig.agent.router.mode,
       onReload: (event) => this.publishReload(event),
     });
+    this.attachProjectOwnership(nextRuntime);
     const wasRunning = this.watcher.running;
     const dryRun = this.watcher.status().dryRun;
     if (wasRunning) {
@@ -389,6 +432,7 @@ export class ServerHost {
     await this.reloadChain.catch(() => undefined);
     await this.watcher.stop().catch(() => undefined);
     await this.copilot.close().catch(() => undefined);
+    this.libraries.close();
     await this.l4.close().catch(() => undefined);
     await this.runtime.close().catch(() => undefined);
     for (const secondary of this.secondaryRuntimes.values()) {

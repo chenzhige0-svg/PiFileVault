@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { z } from "zod";
 
 import {
   CacheAuditReportSchema,
@@ -9,6 +9,15 @@ import {
 } from "./cache.js";
 import { ApiFailureSchema, ApiSuccessSchema, PaginationSchema } from "./envelope.js";
 import { ApiErrorCodeSchema, ApiErrorDetailSchema } from "./errors.js";
+import {
+  CopilotCommandDescriptorSchema,
+  CopilotCommandResponseSchema,
+  CopilotCommandsResponseSchema,
+  CopilotSessionPatchSchema,
+  CopilotSessionsResponseSchema,
+  CopilotStateSchema,
+  L3CommandResultSchema,
+} from "./copilot.js";
 import { CopilotApprovalRequestSchema, CopilotStreamEventSchema, ServerEventSchema } from "./events.js";
 import {
   L4ContentRequestSchema,
@@ -26,6 +35,22 @@ import {
   L4SearchResponseSchema,
   L4StatusResponseSchema,
 } from "./l4.js";
+import {
+  ProjectLibraryApprovalResponseSchema,
+  ProjectLibraryCandidateSchema,
+  ProjectLibraryDiscoveryResponseSchema,
+  ProjectLibraryListResponseSchema,
+  ProjectLibraryPreviewItemSchema,
+  ProjectLibraryPreviewSchema,
+  ProjectLibraryPreviewSummarySchema,
+  ProjectLibraryRecordSchema,
+  ProjectLibraryResultsResponseSchema,
+  ProjectLibraryRuleSchema,
+  ProjectLibraryRulesInputSchema,
+  ProjectLibraryRulesResponseSchema,
+  ProjectLibraryRulesSchema,
+  ProjectLibraryTargetStateSchema,
+} from "./library.js";
 import {
   ActionPlanSchema,
   AgentConfigSchema,
@@ -47,9 +72,8 @@ import {
   TransactionRecordSchema,
   VaultTreeNodeSchema,
 } from "./models.js";
+import { convertZodSchema, type OpenApiSchemaObject } from "./openapi-json-schema.js";
 import { API_ROUTES, type RouteContract } from "./routes.js";
-
-export type OpenApiSchemaObject = Record<string, unknown>;
 
 export interface OpenApiDocument {
   openapi: "3.1.0";
@@ -84,6 +108,13 @@ const NAMED_COMPONENT_SCHEMAS: Record<string, z.ZodTypeAny> = {
   CopilotApprovalRequest: CopilotApprovalRequestSchema,
   CopilotMessage: CopilotMessageSchema,
   CopilotSession: CopilotSessionSchema,
+  CopilotCommandDescriptor: CopilotCommandDescriptorSchema,
+  CopilotCommandResult: L3CommandResultSchema,
+  CopilotCommandResponse: CopilotCommandResponseSchema,
+  CopilotCommandsResponse: CopilotCommandsResponseSchema,
+  CopilotSessionsResponse: CopilotSessionsResponseSchema,
+  CopilotSessionPatch: CopilotSessionPatchSchema,
+  CopilotState: CopilotStateSchema,
   AgentConfig: AgentConfigSchema,
   SourcePolicy: SourcePolicyOutputSchema,
   SourceSummary: SourceSummarySchema,
@@ -120,64 +151,21 @@ const NAMED_COMPONENT_SCHEMAS: Record<string, z.ZodTypeAny> = {
   L4StatusResponse: L4StatusResponseSchema,
   L4EnableResponse: L4EnableResponseSchema,
   L4DisableResponse: L4DisableResponseSchema,
+  ProjectLibraryRule: ProjectLibraryRuleSchema,
+  ProjectLibraryRulesInput: ProjectLibraryRulesInputSchema,
+  ProjectLibraryRules: ProjectLibraryRulesSchema,
+  ProjectLibraryRecord: ProjectLibraryRecordSchema,
+  ProjectLibraryCandidate: ProjectLibraryCandidateSchema,
+  ProjectLibraryTargetState: ProjectLibraryTargetStateSchema,
+  ProjectLibraryDiscoveryResponse: ProjectLibraryDiscoveryResponseSchema,
+  ProjectLibraryPreviewItem: ProjectLibraryPreviewItemSchema,
+  ProjectLibraryPreviewSummary: ProjectLibraryPreviewSummarySchema,
+  ProjectLibraryPreview: ProjectLibraryPreviewSchema,
+  ProjectLibraryApprovalResponse: ProjectLibraryApprovalResponseSchema,
+  ProjectLibraryListResponse: ProjectLibraryListResponseSchema,
+  ProjectLibraryRulesResponse: ProjectLibraryRulesResponseSchema,
+  ProjectLibraryResultsResponse: ProjectLibraryResultsResponseSchema,
 };
-
-function sanitizeJsonSchema(
-  node: unknown,
-  definitions: Record<string, OpenApiSchemaObject>,
-  selfName?: string,
-): unknown {
-  if (Array.isArray(node)) {
-    return node.map((item) => sanitizeJsonSchema(item, definitions, selfName));
-  }
-  if (!node || typeof node !== "object") {
-    return node;
-  }
-
-  const record = node as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(record)) {
-    if (key === "$schema") continue;
-    if (key === "$defs" || key === "definitions") {
-      if (value && typeof value === "object" && !Array.isArray(value)) {
-        for (const [defName, defSchema] of Object.entries(value as Record<string, unknown>)) {
-          definitions[defName] = sanitizeJsonSchema(defSchema, definitions, defName) as OpenApiSchemaObject;
-        }
-      }
-      continue;
-    }
-    if (key === "$ref" && typeof value === "string") {
-      if (value === "#" && selfName) {
-        out[key] = `#/components/schemas/${selfName}`;
-      } else if (value.startsWith("#/$defs/")) {
-        out[key] = `#/components/schemas/${value.slice("#/$defs/".length)}`;
-      } else if (value.startsWith("#/definitions/")) {
-        out[key] = `#/components/schemas/${value.slice("#/definitions/".length)}`;
-      } else {
-        out[key] = value;
-      }
-      continue;
-    }
-    out[key] = sanitizeJsonSchema(value, definitions, selfName);
-  }
-
-  return out;
-}
-
-function convertZodSchema(
-  schema: z.ZodTypeAny,
-  io: "input" | "output",
-  definitions: Record<string, OpenApiSchemaObject>,
-  selfName?: string,
-): OpenApiSchemaObject {
-  const raw = z.toJSONSchema(schema, {
-    target: "draft-2020-12",
-    unrepresentable: "any",
-    io,
-  });
-  return sanitizeJsonSchema(raw, definitions, selfName) as OpenApiSchemaObject;
-}
 
 function buildParameters(
   route: RouteContract,
@@ -266,6 +254,15 @@ function buildResponses(
             type: "string",
             format: "binary",
           },
+        },
+      },
+    };
+  } else if (route.responseKind === "text") {
+    responses[successStatus] = {
+      description: route.summary,
+      content: {
+        "text/plain": {
+          schema: { type: "string" },
         },
       },
     };

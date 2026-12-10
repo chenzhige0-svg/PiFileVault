@@ -26,6 +26,12 @@ export * from "./l4-snapshot.js";
 export * from "./l4-tool-bridge.js";
 export * from "./l4-types.js";
 export * from "./plans.js";
+export * from "./project-library-routes.js";
+export * from "./project-library-rules.js";
+export * from "./project-library-scan.js";
+export * from "./project-library-service.js";
+export * from "./project-library-store.js";
+export * from "./project-library-tool-bridge.js";
 export * from "./watcher-controller.js";
 
 export interface StartServerOptions extends Omit<CreateAppOptions, "host"> {

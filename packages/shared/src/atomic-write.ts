@@ -59,3 +59,13 @@ export async function writeTextFile(file: string, content: string): Promise<void
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, content, "utf8");
 }
+
+/**
+ * Moves an application-state file (Copilot session JSON, transcript) after
+ * ensuring the target directory exists. User and sandbox files still go
+ * through @pifv/fs-guard.
+ */
+export async function moveFileAtomic(from: string, to: string): Promise<void> {
+  await mkdir(path.dirname(to), { recursive: true });
+  await rename(from, to);
+}

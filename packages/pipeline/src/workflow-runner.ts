@@ -72,7 +72,7 @@ export class WorkflowRunner {
   ) {
     this.store = new WorkflowStore(ledger);
     this.workspace = sandboxPaths(config.agent).workspace;
-    this.model = createStructuredExtractor(config.agent.router.pi, config.repoRoot);
+    this.model = createStructuredExtractor(config.agent.router.pi, config.repoRoot, config.configDir);
   }
 
   jobs() {

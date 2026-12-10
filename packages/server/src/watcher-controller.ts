@@ -44,6 +44,7 @@ export class WatcherController {
   private startedAt?: number;
   private processedCount = 0;
   private failedCount = 0;
+  private detectedCount = 0;
   private lastEventAt?: number;
   private lastError?: string;
   private dryRun = false;
@@ -61,6 +62,8 @@ export class WatcherController {
   }
 
   status(): WatcherStatus {
+    const runtime = this.getRuntime();
+    const watcherConfig = runtime.config.agent.watcher;
     return {
       running: this.running,
       ...(this.startedAt !== undefined ? { startedAt: this.startedAt } : {}),
@@ -70,6 +73,12 @@ export class WatcherController {
       failedCount: this.failedCount,
       ...(this.lastEventAt !== undefined ? { lastEventAt: this.lastEventAt } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
+      // Only report watched source ids while the watcher owns live adapters, so
+      // a stopped watcher cannot claim a source is still being listened to.
+      sourceIds: this.watcher ? watchedSources(runtime).map((source) => source.source.id) : [],
+      detectedCount: this.detectedCount,
+      stabilityMs: watcherConfig.stabilityMs,
+      concurrency: watcherConfig.concurrency,
     };
   }
 
@@ -86,6 +95,7 @@ export class WatcherController {
 
     this.processedCount = 0;
     this.failedCount = 0;
+    this.detectedCount = 0;
     this.lastError = undefined;
     this.startedAt = Date.now();
     this.dryRun = dryRun;
@@ -200,6 +210,7 @@ export class WatcherController {
   }
 
   private async handleEvent(event: FileEvent, dryRun: boolean): Promise<void> {
+    this.detectedCount += 1;
     const runtime = this.getRuntime();
     this.lastEventAt = Date.now();
     try {

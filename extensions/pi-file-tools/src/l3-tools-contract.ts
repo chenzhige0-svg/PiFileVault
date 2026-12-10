@@ -10,8 +10,15 @@ export interface L3ToolResult {
 }
 
 /** The only UI capability L3 tools need; TUI and Web supply different bridges. */
+export interface L3ConfirmDetails {
+  /** Structured fields the approval card can render without parsing chat text. */
+  input?: Record<string, unknown>;
+  /** Optional approval context; the Web host validates it before storing. */
+  context?: Record<string, unknown>;
+}
+
 export interface L3ConfirmUi {
-  confirm(title: string, message: string): Promise<boolean>;
+  confirm(title: string, message: string, details?: L3ConfirmDetails): Promise<boolean>;
 }
 
 export interface L3ToolContext {
@@ -19,7 +26,11 @@ export interface L3ToolContext {
   hasUI: boolean;
   ui: L3ConfirmUi;
   signal?: AbortSignal;
+  /** Present in the Web Copilot; library previews bind approvals to this session. */
+  sessionId?: string;
 }
+
+export type L3ToolScope = "library";
 
 export type L3Mutation =
   | { kind: "plan-applied"; planId: string }
@@ -143,6 +154,79 @@ export function l4ToolStateForCode(code: string): L4ToolState {
   return "error";
 }
 
+export interface ProjectLibraryRulePayload {
+  id: string;
+  effect: "include" | "exclude";
+  reason: string;
+  extensions?: string[];
+  pathGlobs?: string[];
+  names?: string[];
+  category?: string;
+}
+
+export interface ProjectLibraryCategoryPayload {
+  id: string;
+  label: string;
+  description?: string;
+  targetDir: string;
+}
+
+export interface ProjectLibraryRulesPayload {
+  rules: ProjectLibraryRulePayload[];
+  categories: ProjectLibraryCategoryPayload[];
+  defaultCategory: string;
+  uncertain?: "needs_confirmation";
+}
+
+/** Server-backed library actions exposed only to project-library Copilot sessions. */
+export interface ProjectLibraryToolBridge {
+  discover(input: { sessionId?: string; sourceId?: string }): Promise<Record<string, unknown>>;
+  scanProject(input: {
+    sessionId?: string;
+    sourceId: string;
+    projectPath: string;
+  }): Promise<Record<string, unknown>>;
+  read(input: { sessionId?: string; libraryId: string }): Promise<Record<string, unknown>>;
+  previewCreate(input: {
+    sessionId?: string;
+    sourceId: string;
+    projectPath: string;
+    targetDir: string;
+    rules: ProjectLibraryRulesPayload;
+    note?: string;
+  }): Promise<Record<string, unknown>>;
+  previewRules(input: {
+    sessionId?: string;
+    libraryId: string;
+    rules: ProjectLibraryRulesPayload;
+    note?: string;
+  }): Promise<Record<string, unknown>>;
+  previewImport(input: {
+    sessionId?: string;
+    libraryId: string;
+    includePaths?: string[];
+    excludePaths?: string[];
+    note?: string;
+  }): Promise<Record<string, unknown>>;
+  /** Optional so older TUI bridges stay source-compatible. */
+  previewIdea?(input: {
+    sessionId?: string;
+    name: string;
+    purpose?: string;
+    targetDir: string;
+    directories?: Array<{ path: string; purpose: string }>;
+    rules: ProjectLibraryRulesPayload;
+    note?: string;
+  }): Promise<Record<string, unknown>>;
+  previewIntake?(input: {
+    sessionId?: string;
+    libraryId: string;
+    note?: string;
+  }): Promise<Record<string, unknown>>;
+  getPreview(input: { sessionId?: string; previewId: string }): Promise<Record<string, unknown>>;
+  commit(input: { sessionId?: string; previewId: string }): Promise<Record<string, unknown>>;
+}
+
 export interface L3ToolDeps {
   /** Fresh config; the extension caches it until the YAML stamps change. */
   config(): Promise<LoadedConfig>;
@@ -154,12 +238,21 @@ export interface L3ToolDeps {
   /** Cross-process lease shared with the background watcher; optional in tests. */
   withMutationLock?<T>(operation: () => Promise<T>): Promise<T>;
   /**
+   * Rejects generic plan destinations managed by a project library. The Web
+   * host wires this to the library registry; the TUI keeps its static guard.
+   */
+  guardWorkspaceTargets?(paths: string[]): Promise<void>;
+  /** Rejects undo of a library transaction that later batches depend on. */
+  assertUndoAllowed?(input: { txId?: string; last?: boolean }): Promise<void>;
+  /**
    * Called after a tool changed durable state. The TUI invalidates its context
    * cache and hot-reloads runtimes; the Web host reloads and notifies daemons.
    */
   afterMutation?(mutation: L3Mutation): Promise<void> | void;
   /** Optional L4 retrieval bridge; absent means the L4 tools report disabled. */
   l4?: L4ToolBridge;
+  /** Optional project-library bridge; absent tools stay unavailable. */
+  library?: ProjectLibraryToolBridge;
 }
 
 export interface L3ToolDefinition<TParams extends TSchema = TSchema> {
@@ -167,6 +260,8 @@ export interface L3ToolDefinition<TParams extends TSchema = TSchema> {
   label: string;
   description: string;
   parameters: TParams;
+  /** Library tools are registered only for project-library Copilot sessions. */
+  scope?: L3ToolScope;
   execute(
     toolCallId: string,
     params: Static<TParams>,

@@ -2,6 +2,7 @@ import { formatPromptError, repoRelativePath } from "./utils.mjs";
 
 const EXEMPT_FILES = new Set([
   "extensions/pi-file-tools/src/guard.ts",
+  "extensions/pi-file-tools/src/guard-policy.ts",
   "extensions/pi-file-tools/guard.ts",
   "packages/fs-guard/src/paths.ts",
   "extensions/pi-file-tools/test/guard.test.ts",

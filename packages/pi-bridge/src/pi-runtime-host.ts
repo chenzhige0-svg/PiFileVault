@@ -19,6 +19,7 @@ import {
 } from "./pi-rpc-router.js";
 import { createPiSdkSessionFactory } from "./pi-sdk-session.js";
 import { ROUTER_SUBMIT_TOOL } from "./router-tool-names.js";
+import type { SubmitTargetPolicy } from "./submit-target.js";
 import {
   RouterError,
   type BatchClassifyOptions,
@@ -49,6 +50,8 @@ export interface PiRuntimeHostOptions {
    * in-process pi TypeScript SDK.
    */
   createSession?: PiSessionFactory;
+  /** Project config dir; when set, pi reads <configDir>/models.json for providers. */
+  configDir?: string;
 }
 
 interface SessionOutcome {
@@ -145,7 +148,9 @@ export class PiRuntimeHost implements SemanticRouter {
     this.baseRoots = uniquePaths(options.roots ?? []);
     this.tools = config.tools !== false;
     this.concurrency = Math.max(1, Math.min(8, config.concurrency ?? DEFAULT_CONCURRENCY));
-    this.factory = options.createSession ?? createPiSdkSessionFactory(config, this.cwd);
+    this.factory =
+      options.createSession ??
+      createPiSdkSessionFactory(config, this.cwd, options.configDir ? { configDir: options.configDir } : {});
     this.searchLedger = options.searchLedger;
     this.sidecarPool = options.sidecarPool;
   }
@@ -165,10 +170,13 @@ export class PiRuntimeHost implements SemanticRouter {
     });
     const images = this.config.images === false ? [] : collectPromptImages(input.profile);
     const scope = this.scopeFor(input);
+    const targetPolicy: SubmitTargetPolicy = {
+      workspaceDir: input.directoryPolicy?.workspaceDir ?? "Workspace",
+    };
 
     this.startedCount += 1;
     try {
-      const outcome = await this.runSession(systemPrompt, userPrompt, images, scope, options);
+      const outcome = await this.runSession(systemPrompt, userPrompt, images, scope, targetPolicy, options);
       const raw =
         outcome.submittedPlan !== undefined ? outcome.submittedPlan : extractJsonObject(outcome.text);
       const plan = planFromDecision(input, raw);
@@ -268,6 +276,7 @@ export class PiRuntimeHost implements SemanticRouter {
     prompt: string,
     images: PromptImage[],
     scope: RouterScope,
+    targetPolicy: SubmitTargetPolicy,
     options: ClassifyOptions,
   ): Promise<SessionOutcome> {
     const release = await this.acquireSlot(options.signal);
@@ -282,6 +291,7 @@ export class PiRuntimeHost implements SemanticRouter {
         excludedRoots: scope.excludedRoots,
         tools: this.tools,
         systemPrompt,
+        targetPolicy,
         ...(this.searchLedger ? { searchLedger: this.searchLedger } : {}),
         ...(this.sidecarPool ? { sidecarPool: this.sidecarPool } : {}),
       });

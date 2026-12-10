@@ -3,11 +3,14 @@ import path from "node:path";
 
 import {
   ApplyPlanRequestSchema,
-  ConfigPatchRequestSchema,
+  CopilotCommandRequestSchema,
+  CopilotExportQuerySchema,
   CopilotMessageRequestSchema,
+  CopilotSessionPatchSchema,
+  CopilotSessionsQuerySchema,
+  CopilotStateRequestSchema,
   CreateCopilotSessionRequestSchema,
   CreatePlanRequestSchema,
-  CreateSourceRequestSchema,
   DaemonReloadRequestSchema,
   FeedbackQuerySchema,
   FileIdParamsSchema,
@@ -32,8 +35,6 @@ import {
   TransactionsQuerySchema,
   TxIdParamsSchema,
   UndoRequestSchema,
-  UpdateSourceRequestSchema,
-  UpdateTaxonomyRequestSchema,
   ValidateSkillRequestSchema,
   VaultTreeQueryInputSchema,
   WatcherStartRequestSchema,
@@ -42,22 +43,17 @@ import {
   type CopilotStreamEvent,
   type ServerEvent,
 } from "@pifv/api-contract";
-import type { SourcePolicy } from "@pifv/shared";
 import {
   categoryFromTargetDir,
   defaultSkillsRoot,
   discoverSkills,
-  isInsideRoot,
-  PROTECTED_CONFIG_FIELDS,
-  scaffoldSkill,
   ignoreExpectedError,
-  updateAgentSafeConfig,
-  updateSourceConfig,
-  upsertSourceConfig,
+  isInsideRoot,
+  scaffoldSkill,
   validateSkillDirectory,
-  writeTaxonomyFile,
 } from "@pifv/shared";
 import { initSandbox, pathExists } from "@pifv/fs-guard";
+import { L3_COMMANDS, parseCommandText, resolveCommand } from "@pifv/pi-file-tools";
 import {
   evaluateDirectoryTarget,
   isInsideWorkspaceDir,
@@ -71,6 +67,7 @@ import { streamSSE } from "hono/streaming";
 import type { z } from "zod";
 
 import { registerCacheRoutes } from "./cache-routes.js";
+import { listSourceSummaries, registerConfigRoutes } from "./config-routes.js";
 import { mapError, ServerError } from "./errors.js";
 import { registerEventRoutes } from "./event-routes.js";
 import type { ServerHost } from "./host.js";
@@ -78,6 +75,7 @@ import { ok, parseBody } from "./http-body.js";
 import { registerL4Routes } from "./l4-routes.js";
 import { applyStoredPlan, createPlan } from "./plans.js";
 import { assertPreviewPathAllowed } from "./preview-paths.js";
+import { registerLibraryRoutes } from "./project-library-routes.js";
 import { registerRuleRoutes } from "./rule-routes.js";
 
 export interface CreateAppOptions {
@@ -163,27 +161,6 @@ function hostName(hostHeader: string | undefined): string {
 
 function isLoopbackHost(host: string): boolean {
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
-}
-
-async function sourceSummary(source: SourcePolicy) {
-  let rootStatus: "ok" | "missing" | "not-directory" | "error" = "ok";
-  let rootError: string | undefined;
-  try {
-    const info = await stat(source.root);
-    rootStatus = info.isDirectory() ? "ok" : "not-directory";
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    rootStatus = code === "ENOENT" ? "missing" : "error";
-    rootError = error instanceof Error ? error.message : String(error);
-  }
-  return {
-    ...source,
-    maxDepth: source.maxDepth ?? 0,
-    role: source.role ?? "asset",
-    hardlinkFallback: source.hardlinkFallback ?? "fail",
-    rootStatus,
-    ...(rootError ? { rootError } : {}),
-  };
 }
 
 function vaultNodePath(sandboxRoot: string, absolute: string): string {
@@ -287,10 +264,6 @@ function statusPayload(host: ServerHost): Record<string, unknown> {
     recentTransactions: runtime.ledger.listRecentTransactions(10),
     recentFiles: runtime.ledger.searchFiles({ limit: 10 }),
   };
-}
-
-async function listSourceSummaries(host: ServerHost) {
-  return Promise.all(host.config.sources.sources.map((source) => sourceSummary(source)));
 }
 
 export function createApp(options: CreateAppOptions): Hono<AppEnv> {
@@ -447,16 +420,24 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/sandbox/init", async (c) => {
     const config = host.config;
-    const result = await initSandbox(config.agent.sandbox.root, {
+    const sandbox = config.agent.sandbox;
+    const result = await initSandbox(sandbox.root, {
       inboxDir: "_Inbox_Test",
-      reviewDir: config.agent.sandbox.reviewDir,
-      trashDir: config.agent.sandbox.trashDir,
-      workspaceDir: config.agent.sandbox.workspaceDir,
+      reviewDir: sandbox.reviewDir,
+      trashDir: sandbox.trashDir,
+      workspaceDir: sandbox.workspaceDir,
     });
     return ok(c, {
       root: result.root,
       created: result.created,
-      allowedRoots: config.agent.sandbox.allowedRoots,
+      allowedRoots: sandbox.allowedRoots,
+      inbox: path.join(result.root, "_Inbox_Test"),
+      review: path.join(result.root, sandbox.reviewDir),
+      trash: path.join(result.root, sandbox.trashDir),
+      workspace: path.join(result.root, sandbox.workspaceDir),
+      workspaceTopLevelDirs: config.agent.directoryGovernance.topLevelAllowlist,
+      database: config.paths.database,
+      driver: host.runtime.ledger.driver,
     });
   });
 
@@ -497,6 +478,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/process", async (c) => {
     const body = await parseBody(c, ProcessFileRequestSchema);
+    await host.libraries.assertManagedTargets([path.resolve(body.path)]);
     // The contract allows a per-request router override. Reuse the host's
     // existing isolated runtime so Web mock/pi selection never mutates the
     // server's configured default; the shared mutation lock still serializes
@@ -579,6 +561,16 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/plans/:planId/apply", async (c) => {
     const planId = c.req.param("planId");
     const body = await parseBody(c, ApplyPlanRequestSchema);
+    const plan = host.planStore.get(planId);
+    if (plan) {
+      const paths = [
+        ...plan.files.flatMap((entry) => [entry.sourcePath, entry.targetPath]),
+        ...(plan.vaultBatch?.record.operations.flatMap((operation) =>
+          [operation.srcPath, operation.dstPath].filter((value): value is string => Boolean(value)),
+        ) ?? []),
+      ];
+      await host.libraries.assertManagedTargets(paths);
+    }
     const result = await host.runExclusive(() =>
       applyStoredPlan(host.runtime, host.planStore, planId, body.sourcePaths),
     );
@@ -632,6 +624,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/reviews/:txId/move", async (c) => {
     const { txId } = TxIdParamsSchema.parse(c.req.param());
     const body = await parseBody(c, ReviewMoveRequestSchema);
+    await host.libraries.assertManagedTargets([path.join(host.config.agent.sandbox.root, body.toDir)]);
     const resolution = await host.runExclusive(() =>
       host.runtime.review.resolve(txId, {
         toDir: body.toDir,
@@ -654,6 +647,12 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/reviews/batch", async (c) => {
     const body = await parseBody(c, ReviewBatchRequestSchema);
+    const targetDirs = [body.toDir, body.suggestedDir].filter(
+      (value): value is string => typeof value === "string",
+    );
+    await host.libraries.assertManagedTargets(
+      targetDirs.map((value) => path.join(host.config.agent.sandbox.root, value)),
+    );
     const result = await host.runExclusive(() =>
       host.runtime.review.approveBySuggestedDir(body.suggestedDir, {
         ...(body.toDir ? { toDir: body.toDir } : {}),
@@ -721,11 +720,42 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     });
   });
 
-  app.get("/api/v1/files/:id", (c) => {
+  // Knowledge-base search reuses the same paged FTS/filter query as /files so
+  // the local library never grows a second, divergent search implementation.
+  app.get("/api/v1/knowledge/search", (c) => {
+    const query = parseQuery(c, FilesQuerySchema);
+    const result = host.runtime.ledger.searchFilesPaged({
+      ...(query.query ? { query: query.query } : {}),
+      ...(query.extension ? { extension: query.extension } : {}),
+      ...(query.category ? { category: query.category } : {}),
+      ...(query.dirPrefix ? { dirPrefix: query.dirPrefix } : {}),
+      ...(query.sourceId ? { sourceId: query.sourceId } : {}),
+      limit: query.limit,
+      offset: query.offset,
+    });
+    return ok(c, {
+      items: result.items,
+      pagination: pagination(result.total, query.limit, query.offset),
+    });
+  });
+
+  app.get("/api/v1/files/:id", async (c) => {
     const { id } = FileIdParamsSchema.parse(c.req.param());
-    const file = host.runtime.ledger.getFileById(id);
+    const ledger = host.runtime.ledger;
+    const file = ledger.getFileById(id);
     if (!file) throw new ServerError(404, "NOT_FOUND", `Unknown file index id ${id}`);
-    return ok(c, file);
+    const transactions = ledger.listTransactionsForPath(file.path, 10);
+    const feedback = ledger.listFeedbackForTxIds(
+      transactions.map((transaction) => transaction.txId),
+      10,
+    );
+    return ok(c, {
+      ...file,
+      exists: await pathExists(file.path),
+      ...(transactions[0]?.textPreview ? { textPreview: transactions[0].textPreview } : {}),
+      transactions,
+      feedback,
+    });
   });
 
   app.get("/api/v1/files/:id/preview", async (c) => {
@@ -824,6 +854,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       throw new ServerError(400, "INVALID_TARGET_NAME", `Invalid target name: ${body.targetName}`);
     }
     const targetPath = path.join(host.config.agent.sandbox.root, targetDir, targetName);
+    await host.libraries.assertManagedTargets([file.path, targetPath]);
     const result = await host.runExclusive(() =>
       host.runtime.executor.execute({
         sourcePath: file.path,
@@ -911,6 +942,8 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.post("/api/v1/transactions/:txId/undo", async (c) => {
     const { txId } = TxIdParamsSchema.parse(c.req.param());
     const body = await parseBody(c, UndoRequestSchema);
+    const record = host.runtime.ledger.getTransaction(txId);
+    if (record) await host.libraries.assertUndoAllowed(record);
     const result = await host.runExclusive(() =>
       host.runtime.executor.undo(txId, {
         ...(body.reason ? { reason: body.reason } : {}),
@@ -925,6 +958,8 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.post("/api/v1/transactions/undo-last", async (c) => {
     const body = await parseBody(c, UndoRequestSchema);
+    const last = host.runtime.ledger.getLastAppliedTransaction();
+    if (last) await host.libraries.assertUndoAllowed(last);
     const result = await host.runExclusive(() =>
       host.runtime.executor.undoLast({
         ...(body.reason ? { reason: body.reason } : {}),
@@ -1043,102 +1078,9 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   // Config, sources & taxonomy
   // -------------------------------------------------------------------------
 
-  app.get("/api/v1/config", (c) =>
-    ok(c, {
-      configDir: host.config.configDir,
-      agent: host.config.agent,
-      protectedFields: [...PROTECTED_CONFIG_FIELDS],
-    }),
-  );
-
-  app.patch("/api/v1/config", async (c) => {
-    const payload: unknown = await c.req.json().catch(() => {
-      throw new ServerError(400, "BAD_REQUEST", "Request body must be valid JSON");
-    });
-    const body = ConfigPatchRequestSchema.parse(payload);
-    const protectedTopLevel = (["sandbox", "database", "extraction", "cacheGovernance"] as const).find(
-      (key) => body[key] !== undefined,
-    );
-    if (protectedTopLevel) {
-      throw new ServerError(
-        403,
-        "FORBIDDEN_CONFIG_FIELD",
-        `Protected configuration field cannot be changed: ${protectedTopLevel}`,
-        { field: protectedTopLevel, protectedFields: [...PROTECTED_CONFIG_FIELDS] },
-      );
-    }
-    const pi = body.router?.pi;
-    if (pi && ("command" in pi || "args" in pi)) {
-      const field = "command" in pi ? "router.pi.command" : "router.pi.args";
-      throw new ServerError(
-        403,
-        "FORBIDDEN_CONFIG_FIELD",
-        `Protected configuration field cannot be changed: ${field}`,
-        {
-          field,
-        },
-      );
-    }
-    const result = await updateAgentSafeConfig(host.config.configDir, body);
-    await host.reload({ agent: true });
-    return ok(c, {
-      configDir: host.config.configDir,
-      agent: result.agent,
-      protectedFields: [...PROTECTED_CONFIG_FIELDS],
-    });
-  });
-
-  app.get("/api/v1/sources", async (c) =>
-    ok(c, {
-      file: host.config.paths.sources,
-      sources: await listSourceSummaries(host),
-    }),
-  );
-
-  app.post("/api/v1/sources", async (c) => {
-    const body = await parseBody(c, CreateSourceRequestSchema);
-    const result = await upsertSourceConfig(host.config.configDir, body);
-    if (!result.created) {
-      throw new ServerError(409, "SOURCE_EXISTS", `Source ${result.source.id} already exists`);
-    }
-    await host.reload({ sources: true });
-    return ok(
-      c,
-      {
-        file: result.file,
-        source: result.source,
-        sources: result.sources,
-      },
-      201,
-    );
-  });
-
-  app.patch("/api/v1/sources/:id", async (c) => {
-    const id = c.req.param("id");
-    const body = await parseBody(c, UpdateSourceRequestSchema);
-    const result = await updateSourceConfig(host.config.configDir, id, body);
-    await host.reload({ sources: true });
-    return ok(c, {
-      file: result.file,
-      source: result.source,
-      sources: result.sources,
-    });
-  });
-
-  app.get("/api/v1/taxonomy", async (c) => {
-    const file = host.config.paths.taxonomy;
-    const content = await readFile(file, "utf8").catch(() => host.config.taxonomy);
-    return ok(c, { file, content });
-  });
-
-  app.put("/api/v1/taxonomy", async (c) => {
-    const body = await parseBody(c, UpdateTaxonomyRequestSchema);
-    const result = await writeTaxonomyFile(host.config.configDir, body.content);
-    await host.reload({ taxonomy: true });
-    return ok(c, { file: result.file, content: result.content });
-  });
-
+  registerConfigRoutes(app, host);
   registerCacheRoutes(app, host);
+  registerLibraryRoutes(app, host);
 
   // -------------------------------------------------------------------------
   // Skills & Copilot
@@ -1146,7 +1088,25 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
   app.get("/api/v1/skills", async (c) => {
     const root = defaultSkillsRoot(host.config.repoRoot);
-    return ok(c, { root, skills: await discoverSkills(root) });
+    const discovered = await discoverSkills(root);
+    const skills = await Promise.all(
+      discovered.map(async (skill) => {
+        try {
+          const validation = await validateSkillDirectory(skill.dir);
+          return {
+            ...skill,
+            ...(validation.name ? { name: validation.name } : {}),
+            ...(validation.description ? { description: validation.description } : {}),
+            valid: validation.valid,
+          };
+        } catch (error) {
+          // One unreadable skill must not take down the whole list.
+          ignoreExpectedError(error);
+          return skill;
+        }
+      }),
+    );
+    return ok(c, { root, skills });
   });
 
   app.post("/api/v1/skills/validate", async (c) => {
@@ -1178,11 +1138,40 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     );
   });
 
-  app.get("/api/v1/copilot/sessions", (c) => ok(c, { items: host.copilot.list() }));
+  app.get("/api/v1/copilot/commands", (c) => ok(c, { items: L3_COMMANDS }));
+
+  app.get("/api/v1/copilot/state", (c) => {
+    const activeSessionId = host.copilot.getActiveSession();
+    return ok(c, { ...(activeSessionId ? { activeSessionId } : {}) });
+  });
+
+  app.put("/api/v1/copilot/state", async (c) => {
+    const body = await parseBody(c, CopilotStateRequestSchema);
+    await host.copilot.setActiveSession(body.activeSessionId ?? undefined);
+    const activeSessionId = host.copilot.getActiveSession();
+    return ok(c, { ...(activeSessionId ? { activeSessionId } : {}) });
+  });
+
+  app.get("/api/v1/copilot/sessions", (c) => {
+    const query = parseQuery(c, CopilotSessionsQuerySchema);
+    return ok(
+      c,
+      host.copilot.list({
+        limit: query.limit,
+        offset: query.offset,
+        ...(query.q ? { q: query.q } : {}),
+        ...(query.archived !== undefined
+          ? { archived: query.archived === "true" || query.archived === "1" }
+          : {}),
+        ...(query.pinned !== undefined ? { pinned: query.pinned === "true" || query.pinned === "1" } : {}),
+      }),
+    );
+  });
 
   app.post("/api/v1/copilot/sessions", async (c) => {
     const body = await parseBody(c, CreateCopilotSessionRequestSchema);
-    return ok(c, host.copilot.create(body), 201);
+    if (body.context) await host.libraries.validateSessionContext(body.context);
+    return ok(c, await host.copilot.create(body), 201);
   });
 
   app.get("/api/v1/copilot/sessions/:sessionId", (c) => {
@@ -1190,9 +1179,37 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return ok(c, host.copilot.get(sessionId));
   });
 
+  app.patch("/api/v1/copilot/sessions/:sessionId", async (c) => {
+    const sessionId = c.req.param("sessionId");
+    const body = await parseBody(c, CopilotSessionPatchSchema);
+    return ok(c, await host.copilot.patchSession(sessionId, body));
+  });
+
+  app.get("/api/v1/copilot/sessions/:sessionId/export", async (c) => {
+    const sessionId = c.req.param("sessionId");
+    const query = parseQuery(c, CopilotExportQuerySchema);
+    const text = await host.copilot.exportSession(sessionId, query.format);
+    return c.body(text, 200, { "Content-Type": "text/plain; charset=utf-8" });
+  });
+
+  app.post("/api/v1/copilot/sessions/:sessionId/commands", async (c) => {
+    const sessionId = c.req.param("sessionId");
+    const body = await parseBody(c, CopilotCommandRequestSchema);
+    return ok(
+      c,
+      await host.copilot.executeCommand(sessionId, body.name, body.args ?? "", {
+        ...(body.force !== undefined ? { force: body.force } : {}),
+      }),
+    );
+  });
+
   app.post("/api/v1/copilot/sessions/:sessionId/messages", async (c) => {
     const sessionId = c.req.param("sessionId");
     const body = await parseBody(c, CopilotMessageRequestSchema);
+    const parsed = parseCommandText(body.content);
+    if (parsed && resolveCommand(parsed.name, parsed.args)) {
+      return ok(c, await host.copilot.sendMessage(sessionId, body.content));
+    }
     const stream = body.stream === true || c.req.query("stream") === "true";
     if (!stream) {
       return ok(c, await host.copilot.sendMessage(sessionId, body.content));
@@ -1297,9 +1314,9 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return ok(c, host.copilot.abort(sessionId));
   });
 
-  app.delete("/api/v1/copilot/sessions/:sessionId", (c) => {
+  app.delete("/api/v1/copilot/sessions/:sessionId", async (c) => {
     const sessionId = c.req.param("sessionId");
-    const deleted = host.copilot.delete(sessionId);
+    const deleted = await host.copilot.delete(sessionId);
     if (!deleted) {
       throw new ServerError(404, "COPILOT_SESSION_NOT_FOUND", `Unknown Copilot session ${sessionId}`);
     }

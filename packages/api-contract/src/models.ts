@@ -21,7 +21,6 @@ import {
   TransactionStatusSchema,
 } from "@pifv/shared";
 
-import { CopilotApprovalRequestSchema, CopilotSessionStatusSchema } from "./events.js";
 import { PaginationQuerySchema } from "./envelope.js";
 
 // ---------------------------------------------------------------------------
@@ -66,6 +65,13 @@ export const FileIndexRowSchema = z.object({
 });
 
 export type FileIndexRowDto = z.infer<typeof FileIndexRowSchema>;
+
+export const FileDetailResponseSchema = FileIndexRowSchema.extend({
+  exists: z.boolean(),
+  textPreview: z.string().optional(),
+  transactions: z.array(TransactionRecordSchema),
+  feedback: z.array(FeedbackEventSchema),
+});
 
 export const TaskQueueStatusSchema = z.enum(["pending", "done", "failed"]);
 
@@ -165,6 +171,10 @@ export const WatcherStatusSchema = z.object({
   failedCount: z.number().int().min(0),
   lastEventAt: z.number().int().min(0).optional(),
   lastError: z.string().optional(),
+  sourceIds: z.array(z.string()).optional(),
+  detectedCount: z.number().int().min(0).optional(),
+  stabilityMs: z.number().int().min(0).optional(),
+  concurrency: z.number().int().min(1).max(8).optional(),
 });
 
 export const WatcherStartRequestSchema = z
@@ -202,6 +212,13 @@ export const SandboxInitResponseSchema = z.object({
   root: z.string(),
   created: z.array(z.string()),
   allowedRoots: z.array(z.string()),
+  inbox: z.string().optional(),
+  review: z.string().optional(),
+  trash: z.string().optional(),
+  workspace: z.string().optional(),
+  workspaceTopLevelDirs: z.array(z.string()).optional(),
+  database: z.string().optional(),
+  driver: z.enum(["better-sqlite3", "node-sqlite"]).optional(),
 });
 
 export const PromotedRuleSchema = z.object({
@@ -434,6 +451,11 @@ export const ReviewItemSchema = z.object({
   suggestedPath: z.string().optional(),
   notes: z.string().optional(),
   tags: z.array(z.string()),
+  sourceId: z.string().min(1).optional(),
+  size: z.number().int().min(0).optional(),
+  textPreview: z.string().optional(),
+  summary: z.string().optional(),
+  fileId: z.number().int().positive().optional(),
 });
 
 export const ReviewResolveRequestSchema = z
@@ -734,6 +756,13 @@ export const SourceMutationResponseSchema = z.object({
   sources: z.array(SourcePolicyOutputSchema),
 });
 
+export const DeleteSourceResponseSchema = z.object({
+  file: z.string(),
+  id: z.string().min(1),
+  deleted: z.boolean(),
+  sources: z.array(SourcePolicyOutputSchema),
+});
+
 export const TaxonomyResponseSchema = z.object({
   file: z.string(),
   content: z.string(),
@@ -751,6 +780,9 @@ export const DiscoveredSkillSchema = z.object({
   id: z.string().min(1),
   dir: z.string().min(1),
   skillFile: z.string().min(1),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  valid: z.boolean().optional(),
 });
 
 export const SkillsListResponseSchema = z.object({
@@ -803,64 +835,6 @@ export const DaemonReloadResponseSchema = z.object({
   reloadedAt: z.number().int().min(0),
 });
 
-export const CopilotDriverSchema = z.enum(["mock", "pi"]);
-
-export const CopilotToolInvocationSchema = z.object({
-  toolCallId: z.string().min(1),
-  toolName: z.string().min(1),
-  input: z.record(z.string(), z.unknown()),
-  outputSummary: z.string().optional(),
-  isError: z.boolean().optional(),
-});
-
-export const CopilotMessageSchema = z.object({
-  id: z.string().min(1),
-  role: z.enum(["user", "assistant", "system"]),
-  content: z.string(),
-  createdAt: z.number().int().min(0),
-  toolCalls: z.array(CopilotToolInvocationSchema).optional(),
-});
-
-export const CopilotSessionSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().min(1),
-  driver: CopilotDriverSchema,
-  status: CopilotSessionStatusSchema,
-  createdAt: z.number().int().min(0),
-  updatedAt: z.number().int().min(0),
-  messages: z.array(CopilotMessageSchema),
-  pendingApprovals: z.array(CopilotApprovalRequestSchema),
-  lastError: z.string().optional(),
-});
-
-export const CreateCopilotSessionRequestSchema = z
-  .object({
-    title: z.string().min(1).max(200).optional(),
-    driver: CopilotDriverSchema.optional(),
-  })
-  .default({});
-
-export const CopilotMessageRequestSchema = z.object({
-  content: z.string().min(1),
-  stream: z.boolean().optional(),
-});
-
-export const CopilotMessageResponseSchema = z.object({
-  session: CopilotSessionSchema,
-  reply: CopilotMessageSchema.optional(),
-  pendingApproval: CopilotApprovalRequestSchema.optional(),
-});
-
-export const ResolveCopilotApprovalRequestSchema = z.object({
-  approved: z.boolean(),
-  reason: z.string().max(500).optional(),
-});
-
-export const CopilotDeleteSessionResponseSchema = z.object({
-  sessionId: z.string().min(1),
-  deleted: z.boolean(),
-});
-
 // ---------------------------------------------------------------------------
 // Convenience inferred types for server implementations and SDK consumers
 // ---------------------------------------------------------------------------
@@ -875,14 +849,7 @@ export type PlannedFile = z.infer<typeof PlannedFileSchema>;
 export type SkippedFile = z.infer<typeof SkippedFileSchema>;
 export type StoredPlan = z.infer<typeof StoredPlanSchema>;
 export type ApplyPlanResponse = z.infer<typeof ApplyPlanResponseSchema>;
-export type CopilotDriver = z.infer<typeof CopilotDriverSchema>;
-export type CopilotMessage = z.infer<typeof CopilotMessageSchema>;
-export type CopilotMessageResponse = z.infer<typeof CopilotMessageResponseSchema>;
-export type CopilotSession = z.infer<typeof CopilotSessionSchema>;
-export type CopilotDeleteSessionResponse = z.infer<typeof CopilotDeleteSessionResponseSchema>;
-export type CreateCopilotSessionRequest = z.infer<typeof CreateCopilotSessionRequestSchema>;
-export type CopilotMessageRequest = z.infer<typeof CopilotMessageRequestSchema>;
-export type ResolveCopilotApprovalRequest = z.infer<typeof ResolveCopilotApprovalRequestSchema>;
+export type TransactionRecord = z.infer<typeof TransactionRecordSchema>;
 export type SkillValidationResult = z.infer<typeof SkillValidationResultSchema>;
 export type SkillsListResponse = z.infer<typeof SkillsListResponseSchema>;
 export type DaemonReloadRequest = z.infer<typeof DaemonReloadRequestSchema>;
@@ -908,3 +875,5 @@ export {
   TransactionRecordSchema,
   TransactionStatusSchema,
 };
+
+export * from "./copilot.js";

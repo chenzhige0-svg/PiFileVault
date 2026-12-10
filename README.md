@@ -31,14 +31,25 @@ pnpm cli process "D:\PiFileVault\_Inbox_Test\a.txt" --dry-run
 pnpm cli watch --router mock                         # 监听已启用源并自动整理
 pnpm cli scan "D:\PiFileVault\_Inbox_Test" --dry-run
 pnpm cli review list                                 # 查看滞留在 _Review 中的文件
+pnpm cli review rejudge <txIds...>                   # 用当前目录树重判，预览；加 --apply 确认归档
 pnpm cli undo --last --reason "misclassified"        # 通过 fs-guard 可逆回滚
 pnpm cli cache audit                                 # 只读 L2 缓存审计
 pnpm cli l2 init-fixtures                            # 在 <sandbox>/_Fixtures 生成零风险演练树
-pnpm cli copilot                                     # 启动受控 L3 pi 交互会话
+pnpm cli copilot                                     # 启动受控 L3 pi 交互会话（safe）
+pnpm cli copilot --mode dev                          # 仓库内全量可编辑；--dev 是它的别名
+pnpm cli copilot --mode unrestricted                 # 原生工具与 shell 全解锁；vault 写入不进账本、不可 undo
 pnpm cli workflows list                              # 查看个人领域工作流
 pnpm serve                                           # 启动本地回环 HTTP + SSE API
 pnpm openapi:export                                  # 导出 openapi/openapi.json
 ```
+
+### 模型配置（展演）
+
+`config/agent.yaml` 默认 `router.mode: pi`、`router.pi.provider: deepseek`、`model: deepseek-flash`，`config/models.json` 把该 provider 固定到 `https://api.deepseek.com`。Tier-2 分类和新建 Web Copilot 会话都会调真实模型，不需要额外环境变量。
+
+凭证只写在本机 `.env` 的 `PIFV_PI_API_KEY`（已 gitignore），CLI 启动时自动读取；`config/models.json` 和 `agent.yaml` 只引用变量名，不保存 key。SDK 会把这个值装成内存里的 runtime key，优先于 pi 全局 `auth.json`，不会悄悄回退到别的账号。改完 `provider`/`model` 后重启 `pnpm serve`（或 `pnpm dev:serve`）；离线联调用 `pnpm serve --router mock`。
+
+要接其他 OpenAI 兼容网关，改 `config/models.json` 的 `baseUrl` 和模型 id，再同步 `provider`/`model`。pi 写在 models.json 旁边的运行时缓存已加入 `.gitignore`。
 
 ### L4 本地资料库
 
@@ -53,6 +64,27 @@ node scripts/l4-mock-plugin.mjs --host-url http://127.0.0.1:4317 `
 然后调用 `POST /api/v1/l4/enable`、`GET /api/v1/l4/status`、`POST /api/v1/l4/disable`、`POST /api/v1/l4/replace`。完整字段、认证、错误和示例见 [L4 插件协议](docs/l4-plugin-protocol.md)。Web Copilot 和终端 pi 共用只读工具 `search_library`、`read_library_reference`。
 
 归档触发、结构化抽取、台账和定时报告见 [个人领域工作流](extensions/user-workflows/README.md)。
+
+### L3 工程资料库
+
+供「收藏创作者探索」侧栏使用的后端模式：从一个已授权来源中只读发现工程候选，确认目标目录和规则后建库，再逐批预览、批准和复制入库。规则、导入和撤销都走 fs-guard；建库与导入是两次独立确认。
+
+```powershell
+pnpm serve
+# GET  /api/v1/libraries/discover?sourceId=<source>
+# POST /api/v1/libraries/previews
+# POST /api/v1/libraries/previews/{previewId}/approve
+# POST /api/v1/libraries/{libraryId}/previews
+```
+
+完整字段、SSE 示例和按钮映射见 [工程资料库契约](docs/project-library.md)。资料库会话的 Copilot 只暴露 `library_*` 工具；通用计划、文件移动和通用 L3 计划工具不能写入已登记库目录。
+
+### Copilot 会话与命令
+
+- `/clear`（别名 `/new`）新建并切换会话，旧会话文件保留；`/compact`、`/resume`、`/rename`、`/abort`、`/export`、`/status`、`/help` 不经过模型。
+- UI 投影存 `<repo>/data/copilot/sessions/`，pi 模型上下文存 `data/copilot/transcripts/`；`prefs.json` 记录最后一次活动会话。
+- 重启后 `running`/`waiting_approval` 一律恢复为 `aborted` 并写入 `lastError`；空闲 pi handle 按 `updatedAt` LRU 淘汰，最多 3 个。
+- TUI（`pifv copilot`）与 Web 共用同一 transcript 目录；`DELETE` 是软删除，证据保留在 `data/copilot/deleted/`。完整语义见 [Copilot 会话仓库](docs/copilot-sessions.md)。
 
 ### Web 控制台联调
 

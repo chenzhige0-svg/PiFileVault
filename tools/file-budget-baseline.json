@@ -1,7 +1,7 @@
 {
   "defaultLimit": 450,
   "overrides": {
-    "extensions/pi-file-tools/src/guard.ts": 636,
+    "packages/api-contract/src/library.ts": 551,
     "packages/api-contract/src/models.ts": 911,
     "packages/api-contract/src/routes.ts": 762,
     "packages/cli/src/index.ts": 1785,
@@ -22,6 +22,8 @@
     "packages/pipeline/test/pipeline.test.ts": 549,
     "packages/server/src/app.ts": 1343,
     "packages/server/src/copilot-manager.ts": 476,
+    "packages/server/src/project-library-preview-builder.ts": 500,
+    "packages/server/src/project-library-service.ts": 534,
     "packages/shared/src/bibliographic.ts": 530,
     "packages/shared/src/config.ts": 1378,
     "packages/shared/src/schemas.ts": 841,

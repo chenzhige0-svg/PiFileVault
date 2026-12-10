@@ -22,6 +22,7 @@ import { Value } from "typebox/value";
 import { ROUTER_SUBMIT_TOOL } from "./router-tool-names.js";
 import { SubmitPlanSchema } from "./submit-plan-schema.js";
 import { scopedRouterContext, type RouterToolContext } from "./router-roots.js";
+import { validateSubmittedTargetDir, type SubmitTargetPolicy } from "./submit-target.js";
 
 const MAX_TEXT_BYTES = 512 * 1024;
 const MAX_OUTPUT_CHARS = 7_000;
@@ -774,14 +775,22 @@ function buildRouterTool<TParams extends TSchema>(definition: PiToolDefinition<T
   };
 }
 
-export function normalizeSubmittedPlan(params: SubmitPlanParameters): SubmitPlanParameters {
+export function normalizeSubmittedPlan(
+  params: SubmitPlanParameters,
+  targetPolicy?: SubmitTargetPolicy,
+): SubmitPlanParameters {
   const targetDir = params.targetDir.replace(/\\/g, "/").trim();
   if (!targetDir || targetDir.startsWith("/") || /^[A-Za-z]:/.test(targetDir)) {
-    throw new Error("targetDir must be a relative forward-slash path such as Workspace/Documents/PDF.");
+    throw new Error(
+      `targetDir must be a relative forward-slash path such as Workspace/Documents/PDF. Call ${ROUTER_SUBMIT_TOOL} again with a corrected targetDir.`,
+    );
   }
   if (targetDir.split("/").some((segment) => segment === "..")) {
-    throw new Error("targetDir must not contain '..'.");
+    throw new Error(
+      `targetDir must not contain '..'. Call ${ROUTER_SUBMIT_TOOL} again with a corrected targetDir.`,
+    );
   }
+  if (targetPolicy) validateSubmittedTargetDir(targetDir, targetPolicy);
   const targetName = params.targetName?.trim();
   if (targetName && /[\\/]/.test(targetName)) {
     throw new Error("targetName must be a bare file name, not a path.");
@@ -874,6 +883,8 @@ type SubmitPlanArgs = Static<typeof SubmitPlanSchema>;
 export interface RouterToolFactoryHooks {
   runScoped?: <T>(operation: () => Promise<T>) => Promise<T>;
   onSubmitPlan?: (plan: SubmitPlanParameters) => void;
+  /** Runtime config policy; when set, invalid model targets are returned to the model for correction. */
+  targetPolicy?: SubmitTargetPolicy;
 }
 
 /**
@@ -974,10 +985,11 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): ToolDefin
         "Call pifv_submit_plan exactly once, after at most the allowed number of read-only probes.",
         "Do not print the plan as prose or Markdown after calling it.",
         "targetDir must be a forward-slash relative path under Workspace/. Never use _Review as targetDir; submit the best semantic destination even if it does not exist yet.",
+        "If targetDir is rejected, correct it and call pifv_submit_plan again in the same run; keep a legal low-confidence candidate instead of falling back to _Review.",
       ],
       parameters: SubmitPlanSchema,
       execute(_toolCallId, params: SubmitPlanArgs) {
-        const plan = normalizeSubmittedPlan(params);
+        const plan = normalizeSubmittedPlan(params, hooks.targetPolicy);
         hooks.onSubmitPlan?.(plan);
         return Promise.resolve({
           content: [{ type: "text", text: JSON.stringify(plan) }],
@@ -988,8 +1000,14 @@ export function createRouterTools(hooks: RouterToolFactoryHooks = {}): ToolDefin
   ];
 }
 
-export default function registerRouterTools(pi: PiToolApi): void {
-  for (const tool of createRouterTools()) {
+function targetPolicyFromEnv(): SubmitTargetPolicy | undefined {
+  const workspaceDir = process.env.PIFV_ROUTER_WORKSPACE?.trim();
+  return workspaceDir ? { workspaceDir } : undefined;
+}
+
+export default function registerRouterTools(pi: PiToolApi, targetPolicy?: SubmitTargetPolicy): void {
+  const policy = targetPolicy ?? targetPolicyFromEnv();
+  for (const tool of createRouterTools(policy ? { targetPolicy: policy } : {})) {
     pi.registerTool(tool);
   }
 }

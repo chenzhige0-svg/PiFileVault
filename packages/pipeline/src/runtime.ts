@@ -13,6 +13,7 @@ import { LifecycleSweepService } from "./lifecycle-sweep.js";
 import { FilePipeline, type ConfigReloadEvent } from "./pipeline.js";
 import { RuleEvolutionService } from "./evolution.js";
 import { VaultReconciler } from "./reconcile.js";
+import { RejudgeService } from "./rejudge.js";
 import { ReviewService } from "./review.js";
 import { WorkflowRunner } from "./workflow-runner.js";
 
@@ -27,6 +28,7 @@ export interface PipelineRuntime {
   evolution: RuleEvolutionService;
   context: ContextAssembler;
   review: ReviewService;
+  rejudge: RejudgeService;
   reconciler: VaultReconciler;
   cache: CacheGovernanceService;
   cachePatrol: CachePatrolService;
@@ -106,6 +108,7 @@ export async function createRuntime(
           cwd: config.repoRoot,
           roots: uniquePaths([workspaceRoot]),
           sidecarPool,
+          configDir: config.configDir,
           searchLedger: (query) => ledger.searchArchivedRecords(query),
         })
       : new MockRouter();
@@ -128,6 +131,7 @@ export async function createRuntime(
     context,
     ...(options.onReload ? { onReload: options.onReload } : {}),
   });
+  const rejudge = new RejudgeService({ config, ledger, review, pipeline });
   const cachePatrol = new CachePatrolService({ config, cache, ledger });
   const lifecycleSweep = new LifecycleSweepService({ config, ledger, pipeline });
 
@@ -142,6 +146,7 @@ export async function createRuntime(
     evolution,
     context,
     review,
+    rejudge,
     reconciler,
     cache,
     cachePatrol,

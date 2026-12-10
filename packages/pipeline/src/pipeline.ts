@@ -51,6 +51,7 @@ import { isTextLike } from "./mime.js";
 import { RuleMatcher } from "./rules.js";
 import { contentSniffFromMetadata } from "./sniff.js";
 import { resolveSourceContext, sourceAdapterFor } from "./source-adapters.js";
+import type { ProjectOwnershipResolver } from "./project-ownership.js";
 
 export { buildExecuteRequest, profileSummary };
 
@@ -73,6 +74,8 @@ export interface PipelineDependencies {
   context?: ContextAssembler;
   /** Notified when the watched rules.yaml/taxonomy.md change or fail to load. */
   onReload?: (event: ConfigReloadEvent) => void;
+  /** Injected by the server host; pipeline never imports the project library. */
+  projectOwnership?: ProjectOwnershipResolver;
 }
 
 export interface ProcessOptions {
@@ -175,6 +178,7 @@ export class FilePipeline {
   private reloading?: Promise<void>;
   private readonly retryingTasks = new Set<string>();
   private finalizeChain: Promise<void> = Promise.resolve();
+  private projectOwnership?: ProjectOwnershipResolver;
 
   constructor(dependencies: PipelineDependencies) {
     this.config = dependencies.config;
@@ -183,6 +187,7 @@ export class FilePipeline {
     this.extractor = dependencies.extractor;
     this.router = dependencies.router;
     this.learning = dependencies.learning;
+    this.projectOwnership = dependencies.projectOwnership;
     this.context =
       dependencies.context ??
       new ContextAssembler(this.config, this.ledger, (profile, sourcePolicy) =>
@@ -207,6 +212,11 @@ export class FilePipeline {
       .filter((source) => source.enabled || source.kind === "l2")
       .map((source) => source.root);
     this.executor.setAllowedSourceRoots([...this.config.agent.sandbox.allowedRoots, ...roots]);
+  }
+
+  /** Host wiring point; replacing the resolver is safe between events. */
+  setProjectOwnershipResolver(resolver: ProjectOwnershipResolver | undefined): void {
+    this.projectOwnership = resolver;
   }
 
   /**
@@ -695,6 +705,33 @@ export class FilePipeline {
         // Dry-run must not write to the ledger; the stale row is only a
         // dedupe cache entry and can be cleaned on the next real run.
         this.ledger.removeFileById(existing.id);
+      }
+    }
+
+    // Ownership is a project-contract decision, not a classification shortcut.
+    // It runs after dedupe and before Tier 1, and only for L2 sources; the L1
+    // inbox has no project bindings and must keep its generic behavior.
+    if (policy.kind === "l2" && this.projectOwnership) {
+      const ownership = await this.projectOwnership.resolve({ sourceId: policy.id, filePath });
+      if (ownership.kind === "owned") {
+        return {
+          status: "skipped",
+          tier: 0,
+          reason: `owned by project ${ownership.libraryId}; intake is handled by the project contract`,
+          policy,
+          profile: basic,
+        };
+      }
+      if (ownership.kind === "ambiguous") {
+        return {
+          status: "skipped",
+          tier: 0,
+          reason: `multiple project bindings overlap (${ownership.candidates
+            .map((candidate) => `${candidate.libraryId}/${candidate.subdir}`)
+            .join(", ")}); needs confirmation`,
+          policy,
+          profile: basic,
+        };
       }
     }
 

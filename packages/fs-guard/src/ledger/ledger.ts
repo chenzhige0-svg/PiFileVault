@@ -1366,6 +1366,40 @@ export class Ledger {
   }
 
   /**
+   * Transactions whose operations touched a path, newest first. Reads the real
+   * `operations_log` table and hydrates each record's operations so the file
+   * detail panel can render history without an N+1 query per file.
+   */
+  listTransactionsForPath(filePath: string, limit = 20): TransactionRecord[] {
+    const bounded = Number.isFinite(limit) ? Math.max(1, Math.min(limit, 50)) : 20;
+    const rows = this.connection
+      .prepare(
+        `SELECT DISTINCT t.* FROM transactions t
+           JOIN operations_log o ON o.tx_id = t.tx_id
+          WHERE o.src_path = ? OR o.dst_path = ?
+          ORDER BY t.created_at DESC, t.rowid DESC
+          LIMIT ?`,
+      )
+      .all(filePath, filePath, bounded) as TransactionRow[];
+    return rows.map((row) => this.hydrateTransaction(row));
+  }
+
+  /** Feedback events attached to any of the supplied transaction ids. */
+  listFeedbackForTxIds(txIds: readonly string[], limit = 20): FeedbackEvent[] {
+    const ids = [...new Set(txIds)].slice(0, 50);
+    if (ids.length === 0) return [];
+    const bounded = Number.isFinite(limit) ? Math.max(1, Math.min(limit, 50)) : 20;
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.connection
+      .prepare(
+        `SELECT * FROM feedback_events WHERE tx_id IN (${placeholders})
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...ids, bounded) as FeedbackRow[];
+    return rows.map(mapFeedbackRow);
+  }
+
+  /**
    * Review queue: applied transactions that landed in `_Review` and have not
    * been approved, moved or undone yet.
    */

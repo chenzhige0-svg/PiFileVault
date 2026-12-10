@@ -17,6 +17,7 @@ import { z } from "zod";
 
 import { ROUTER_READ_TOOLS, ROUTER_SUBMIT_TOOL } from "./router-tool-names.js";
 import { directoryScore } from "./directory-score.js";
+import { validateSubmittedTargetDir } from "./submit-target.js";
 import type { RouterDirectoryPolicy, RouterInput, SemanticRouter } from "./types.js";
 import { RouterError } from "./types.js";
 
@@ -775,6 +776,7 @@ export class PiRpcRouter implements SemanticRouter {
       readableFiles,
       listOnlyDirs,
       excludedRoots,
+      workspaceDir,
     });
     let raw: unknown;
     if (outcome.submittedPlan !== undefined) {
@@ -795,6 +797,7 @@ export class PiRpcRouter implements SemanticRouter {
       );
     }
     const decision: RouterDecision = parsed.data;
+    validateSubmittedTargetDir(decision.targetDir, { workspaceDir });
     return {
       sourcePath: input.profile.path,
       targetDir: decision.targetDir,
@@ -836,6 +839,7 @@ export class PiRpcRouter implements SemanticRouter {
       readableFiles?: string[];
       listOnlyDirs?: string[];
       excludedRoots?: string[];
+      workspaceDir?: string;
     },
   ): Promise<RouterOutcome> {
     const run = this.queueTail.then(() => this.runPrompt(message, options));
@@ -854,6 +858,7 @@ export class PiRpcRouter implements SemanticRouter {
       readableFiles?: string[];
       listOnlyDirs?: string[];
       excludedRoots?: string[];
+      workspaceDir?: string;
     },
   ): Promise<RouterOutcome> {
     if (this.closed) throw new RouterError("pi RPC router is closed");
@@ -1000,12 +1005,14 @@ export class PiRpcRouter implements SemanticRouter {
     readableFiles?: string[];
     listOnlyDirs?: string[];
     excludedRoots?: string[];
+    workspaceDir?: string;
   }): PiSession {
     const rootsKey = JSON.stringify({
       roots: [...new Set(options.roots)].sort(),
       readableFiles: [...new Set(options.readableFiles ?? [])].sort(),
       listOnlyDirs: [...new Set(options.listOnlyDirs ?? [])].sort(),
       excludedRoots: [...new Set(options.excludedRoots ?? [])].sort(),
+      workspaceDir: options.workspaceDir ?? "",
     });
     const current = this.session;
     if (
@@ -1048,6 +1055,7 @@ export class PiRpcRouter implements SemanticRouter {
       ...(options.excludedRoots?.length
         ? { PIFV_ROUTER_EXCLUDED_ROOTS: JSON.stringify([...new Set(options.excludedRoots)]) }
         : {}),
+      ...(options.workspaceDir ? { PIFV_ROUTER_WORKSPACE: options.workspaceDir } : {}),
     };
     const child = spawnPi(this.config.command, args, this.cwd, env);
     const session: PiSession = {

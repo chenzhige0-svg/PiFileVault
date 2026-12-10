@@ -207,6 +207,34 @@ describe("PiRuntimeHost", () => {
     }
   });
 
+  it("passes the runtime workspace policy to the SDK session", async () => {
+    let request: PiSessionRequest | undefined;
+    const { factory } = factoryFor((sessionRequest) => {
+      request = sessionRequest;
+      return new FakeSession({ text: validText() });
+    });
+    const host = new PiRuntimeHost(config(), { cwd: "C:\\repo", createSession: factory });
+    try {
+      await host.classify(input());
+      expect(request?.targetPolicy).toEqual({ workspaceDir: "Workspace" });
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("rejects a text fallback that points at _Review", async () => {
+    const invalidPlan = { ...VALID_PLAN, targetDir: "_Review", confidence: 0.35 };
+    const { factory } = factoryFor(
+      () => new FakeSession({ text: `\`\`\`json\n${JSON.stringify(invalidPlan)}\n\`\`\`` }),
+    );
+    const host = new PiRuntimeHost(config(), { cwd: "C:\\repo", createSession: factory });
+    try {
+      await expect(host.classify(input())).rejects.toThrow(/outside the configured workspace/);
+    } finally {
+      await host.close();
+    }
+  });
+
   it("queues classifications above the concurrency limit", async () => {
     let active = 0;
     let maxActive = 0;

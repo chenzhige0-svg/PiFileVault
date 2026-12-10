@@ -196,4 +196,51 @@ describe("router read-only tools", () => {
       }),
     ).toThrow(/bare file name/);
   });
+
+  it("rejects _Review, absolute and traversal targets against the runtime workspace", () => {
+    const policy = { workspaceDir: "Workspace" };
+    expect(() =>
+      normalizeSubmittedPlan(
+        { targetDir: "Workspace/Documents/PDF", category: "Documents/PDF", confidence: 0.6 },
+        policy,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      normalizeSubmittedPlan({ targetDir: "_Review", category: "Review", confidence: 0.4 }, policy),
+    ).toThrow(/outside the configured workspace/);
+    expect(() =>
+      normalizeSubmittedPlan({ targetDir: "C:\\Windows", category: "Bad", confidence: 0.5 }, policy),
+    ).toThrow(/relative/);
+    expect(() =>
+      normalizeSubmittedPlan({ targetDir: "Workspace/../_Review", category: "Bad", confidence: 0.5 }, policy),
+    ).toThrow(/'\.\.'/);
+    expect(() =>
+      normalizeSubmittedPlan(
+        { targetDir: "Workspace/Documents/PDF", category: "Documents/PDF", confidence: 0.6 },
+        { workspaceDir: "Vault" },
+      ),
+    ).toThrow(/outside the configured workspace "Vault"/);
+  });
+
+  it("returns a corrective error and accepts a corrected resubmission in the same run", () => {
+    const policy = { workspaceDir: "Workspace" };
+    const submitted: string[] = [];
+    expect(() =>
+      normalizeSubmittedPlan(
+        { targetDir: "_Review", category: "Review", confidence: 0.35, reasons: ["unsure"] },
+        policy,
+      ),
+    ).toThrow(/Call pifv_submit_plan again/);
+    const corrected = normalizeSubmittedPlan(
+      {
+        targetDir: "Workspace/Documents/PDF",
+        category: "Documents/PDF",
+        confidence: 0.55,
+        reasons: ["best candidate", "low confidence"],
+      },
+      policy,
+    );
+    submitted.push(corrected.targetDir);
+    expect(submitted).toEqual(["Workspace/Documents/PDF"]);
+  });
 });

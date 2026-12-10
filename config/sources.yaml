@@ -5,18 +5,13 @@
 # NOT enabled by default and must never be added by the automated tests.
 
 sources:
-  # L1: local test inbox. This lives inside the sandbox, so it is safe to run.
   - id: l1-test-inbox
     kind: l1
     enabled: true
     adapter: generic-download
-    root: 'D:\PiFileVault\_Inbox_Test'
+    root: D:\PiFileVault\_Inbox_Test
     strategy: move
-    # L1 inboxes are user assets, never disposable cache.
     role: asset
-    # L1 only watches top-level files. Recursively moving files out of an
-    # extracted project/green-software folder would dismantle it one file at a
-    # time; directory-level transactions are a later phase.
     maxDepth: 0
     ignoreExtensions:
       - .crdownload
@@ -39,18 +34,15 @@ sources:
       - .fdmdownload
       - .idm
     ignoreNamePatterns:
-      - '^~\\$'
-      - '^\\.DS_Store$'
-      - '^Thumbs\\.db$'
-      - '^desktop\\.ini$'
-
-  # L1: real user Downloads directory. Disabled by default for sandbox safety;
-  # enable once with `pifv sources enable-downloads` (or `enabled: true`).
+      - ^~\\$
+      - ^\\.DS_Store$
+      - ^Thumbs\\.db$
+      - ^desktop\\.ini$
   - id: l1-user-downloads
     kind: l1
     enabled: false
     adapter: generic-download
-    root: '~/Downloads'
+    root: ~/Downloads
     strategy: move
     role: asset
     maxDepth: 0
@@ -75,41 +67,19 @@ sources:
       - .fdmdownload
       - .idm
     ignoreNamePatterns:
-      - '^~\\$'
-      - '^\\.DS_Store$'
-      - '^Thumbs\\.db$'
-      - '^desktop\\.ini$'
-
-  # L2: WeChat 3.x (WeChat Files) and 4.x (xwechat_files). Disabled on purpose.
-  # Point root at a *copy* of the account tree, never the live cache.
-  #
-  # The adapter treats only these as user assets:
-  #   3.x: <account>/FileStorage/File/YYYY-MM/<file>
-  #   4.x: <account>/msg/file/YYYY-MM/<file>
-  # Thumb / Avatar / Emoji / Cache / Image / Video / Attach are classified as
-  # cache (visible to `pifv cache audit`, never copied into Workspace under the
-  # default copy strategy). Databases and config files are protected.
-  # `.dat` under FileStorage/File is allowed; encrypted Image/*.dat is cache and
-  # is not decoded in this phase.
+      - ^~\\$
+      - ^\\.DS_Store$
+      - ^Thumbs\\.db$
+      - ^desktop\\.ini$
   - id: l2-wechat-demo
     kind: l2
     enabled: false
     adapter: wechat
     software: WeChat
-    # mixed: the adapter decides asset vs cache per entry.
     role: mixed
-    root: 'D:\PiFileVault\_Fixtures\wechat'
+    root: D:\PiFileVault\_Fixtures\wechat
     strategy: copy
     maxDepth: 5
-    # `copy` archives every accepted asset. To keep recent files in place and
-    # archive only cold ones, use:
-    #   strategy: lifecycle-archive
-    #   lifecycle:
-    #     minAgeDays: 30
-    #     archiveStrategy: hardlink
-    #   hardlinkFallback: copy   # Windows C:/D: cross-volume safety
-    # Per-source overrides use the same names and units as
-    # agent.cacheGovernance; omitted fields inherit the agent values verbatim.
     cacheGovernance:
       coldAfterDays: 30
       observationDays: 7
@@ -122,40 +92,24 @@ sources:
       - .ini
       - .tmp
     ignoreNamePatterns:
-      - '^~\\$'
-      - '^\\.'
-
-  # L2: Baidu Netdisk / Aliyun Drive / Quark download roots. The adapter
-  # defaults to role=asset, strategy=lifecycle-archive and maxDepth=6:
-  # recent files stay in place, cold files are archived with `lifecycle`.
-  # The top meaningful source folder is carried as the project clue.
+      - ^~\\$
+      - ^\\.
   - id: l2-cloud-drive
     kind: l2
     enabled: false
     adapter: cloud-drive
-    # strategy omitted -> lifecycle-archive from the adapter preset
-    # role omitted -> asset from the adapter preset
-    root: 'D:\PiFileVault\_Fixtures\cloud-drive'
+    root: D:\PiFileVault\_Fixtures\cloud-drive
     lifecycle:
       minAgeDays: 30
       archiveStrategy: copy
-    # Optional when the sandbox and source are on different volumes:
-    # hardlinkFallback: copy
-
-  # L2: Obsidian / Zotero / Calibre reference vaults. Index-only is enforced
-  # at config load and again by the adapter: the vault is never copied or
-  # moved. Frontmatter, Calibre metadata.opf and JSON exports are lifted into
-  # SourceContext and indexed for L3 cross-source search.
   - id: l2-knowledge-vault
     kind: l2
     enabled: false
     adapter: knowledge-vault
     role: asset
-    root: 'D:\PiFileVault\_Fixtures\knowledge-vault'
+    root: D:\PiFileVault\_Fixtures\knowledge-vault
     strategy: index-only
     maxDepth: 6
-
-  # L2: set PIFV_OBSIDIAN_VAULT to the vault root in the test shell.
   - id: l2-obsidian
     kind: l2
     enabled: true
@@ -164,91 +118,49 @@ sources:
     root: "%PIFV_OBSIDIAN_VAULT%"
     includeExtensions:
       - .md
-
-  # L2: Snipaste / OBS / Jianying / CapCut export folders. Project folder names
-  # and name-adjacent .json/.info.json sidecars become prompt evidence; the
-  # router only renames low-information names such as 未命名/export/timestamp.
   - id: l2-app-export
     kind: l2
     enabled: false
     adapter: app-export
     role: asset
-    root: 'D:\PiFileVault\_Fixtures\app-export'
+    root: D:\PiFileVault\_Fixtures\app-export
     strategy: copy
     maxDepth: 4
-
-  # L2: DingTalk desktop. Layouts:
-  #   <account>/File/YYYY-MM/<file>
-  #   <account>/YYYY-MM/<file>
-  #   DingTalk Files/<org>/<chat>/<file>
-  # Image/Video/Voice/Emoji/Update are cache; config and databases are protected.
   - id: l2-dingtalk
     kind: l2
     enabled: false
     adapter: dingtalk
     software: DingTalk
-    root: 'D:\PiFileVault\_Fixtures\dingtalk'
-    # strategy/role/maxDepth default to copy/mixed/6.
+    root: D:\PiFileVault\_Fixtures\dingtalk
     cacheGovernance:
       coldAfterDays: 30
       observationDays: 7
-
-  # L2: Feishu / Lark. Layouts:
-  #   <tenant>/<chat>/<file>
-  #   <tenant>/File/YYYY-MM/<file>
-  #   attachments/<chat>/<file>
-  # sdk_storage/GPUCache/ttnet are disposable; databases are protected.
   - id: l2-feishu
     kind: l2
     enabled: false
     adapter: feishu
     software: Feishu
-    root: 'D:\PiFileVault\_Fixtures\feishu'
-
-  # L2: QQ classic and QQNT. Layouts:
-  #   <qq>/FileRecv/YYYY-MM/<file>
-  #   <qq>/Image/C2C/<group>/<file>
-  #   <qq>/nt_qq/nt_data/File/<group>/<file>
-  # FileRecv/File are assets; Pic/Ptt/Emoji are cache; nt_db is protected.
+    root: D:\PiFileVault\_Fixtures\feishu
   - id: l2-qq
     kind: l2
     enabled: false
     adapter: qq
     software: QQ
-    root: 'D:\PiFileVault\_Fixtures\qq'
-
-  # L2: reference readers (Zotero/ZotFile/Attanger, Readwise, RSS exports).
-  # Index-only is enforced: attachments never leave the library.
-  #   storage/<8-char-key>/<attachment>
-  #   <collection>/<document>.md
-  #   feeds/<feed>/YYYY-MM-DD-<slug>.md
-  # Markdown frontmatter (title/author/date/source) becomes searchable context.
+    root: D:\PiFileVault\_Fixtures\qq
   - id: l2-reader
     kind: l2
     enabled: false
     adapter: reader
     software: Reader
-    root: 'D:\PiFileVault\_Fixtures\reader'
-    # strategy defaults to index-only; maxDepth defaults to 8.
-
-  # L2: pure consumption caches (browser / Electron / render / update). This
-  # source is audit-only: the normal pipeline skips every cache entry, and
-  # `pifv cache audit --source l2-cache-store` produces volume totals plus a
-  # review-only cleanup manifest. `pifv cache stage` is the reversible step.
+    root: D:\PiFileVault\_Fixtures\reader
   - id: l2-cache-store
     kind: l2
     enabled: false
     adapter: cache-store
     role: cache
-    root: 'D:\PiFileVault\_Fixtures\cache-store'
+    root: D:\PiFileVault\_Fixtures\cache-store
     strategy: index-only
     maxDepth: 8
-
-  # L2 (first batch): local WeChat 4.x account tree from the environment.
-  # Disabled by default; point the env var at a *copy* of the account tree,
-  # never at the live cache. `msg/file/YYYY-MM/<project>/<sub>/<file>` is an
-  # asset; attach/video/image/head_imgs are cache; databases, mmkv/kvdb,
-  # login/sqlite/migrate and CRC/material indexes are protected.
   - id: l2-wechat-local
     kind: l2
     enabled: false
@@ -258,21 +170,12 @@ sources:
     root: "%PIFV_WECHAT_ROOT%"
     strategy: copy
     maxDepth: 6
-
-  # L2 (first batch): WPS Office local backup and cloud documents.
-  # office6/backup, WPS Cloud Files and KingsoftData documents are assets;
-  # offline logs/photo caches are cache; SDK/account/userdata is protected.
   - id: l2-wps
     kind: l2
     enabled: false
     adapter: wps
     software: WPS Office
     root: "%PIFV_WPS_ROOT%"
-    # strategy/role/maxDepth default to copy/mixed/6.
-
-  # L2 (first batch): Readest ebook library. Index-only is forced: the book
-  # library is never copied, moved or renamed. Covers/thumbnails/EBWebView are
-  # skipped; book metadata JSON is bounded and redacted.
   - id: l2-readest
     kind: l2
     enabled: false
@@ -282,8 +185,6 @@ sources:
     root: "%PIFV_READEST_ROOT%"
     strategy: index-only
     maxDepth: 6
-
-  # L2 (first batch): Windows Snipping Tool / Xbox Game Bar captures.
   - id: l2-screenshots
     kind: l2
     enabled: false
@@ -293,19 +194,12 @@ sources:
     root: "%PIFV_SCREENSHOTS_ROOT%"
     strategy: copy
     maxDepth: 4
-
-  # L2 (first batch): yt-dlp / Stacher download trees. Platform folders are
-  # the project clue; cookies/archive/config/partial downloads are protected.
   - id: l2-media-downloads
     kind: l2
     enabled: false
     adapter: media-downloader
     software: Media Downloader
     root: "%PIFV_MEDIA_DOWNLOAD_ROOT%"
-    # strategy/role/maxDepth default to lifecycle-archive/asset/5.
-
-  # L2 (first batch): browser / Electron / cloud-client caches, including
-  # Quark and Readest's EBWebView thumbnails. Audit-only: never archived.
   - id: l2-browser-cache
     kind: l2
     enabled: false
@@ -313,13 +207,28 @@ sources:
     role: cache
     root: "%PIFV_BROWSER_CACHE_ROOT%"
     strategy: index-only
-
-  # L2 (first batch): OneDrive local sync root. Personal Vault shortcuts,
-  # `.849C*` sync markers and other `.lnk` files are protected.
   - id: l2-onedrive
     kind: l2
     enabled: false
     adapter: cloud-drive
     software: OneDrive
     root: "%PIFV_ONEDRIVE_ROOT%"
-    # strategy defaults to lifecycle-archive; role defaults to asset.
+  - id: l2-pictures-ppt
+    kind: l2
+    adapter: declarative
+    root: C:\Users\lenovo\Pictures\ppt
+    strategy: index-only
+    enabled: true
+    role: mixed
+    hardlinkFallback: fail
+    software: Pictures PPT
+    maxDepth: 3
+    ignoreExtensions:
+      - .sqlite
+      - .sqlite3
+      - .sqlite-wal
+      - .sqlite-shm
+      - .sqlite3-wal
+      - .sqlite3-shm
+      - .ldb
+    ignoreNamePatterns: []

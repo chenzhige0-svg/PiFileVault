@@ -1,0 +1,100 @@
+import { z } from "zod";
+
+import {
+  ConfigPatchRequestSchema,
+  ConfigResponseSchema,
+  CreateSourceRequestSchema,
+  DeleteSourceResponseSchema,
+  SourceMutationResponseSchema,
+  SourcesListResponseSchema,
+  TaxonomyResponseSchema,
+  UpdateSourceRequestSchema,
+  UpdateTaxonomyRequestSchema,
+} from "./models.js";
+import type { RouteContract } from "./routes.js";
+
+export const SourceIdParamsSchema = z.object({
+  id: z.string().min(1),
+});
+
+export const CONFIG_ROUTES = [
+  {
+    method: "GET",
+    path: "/api/v1/config",
+    operationId: "getConfig",
+    tag: "Config",
+    summary: "Read current agent configuration and protected read-only field list",
+    auth: "bearer",
+    response: ConfigResponseSchema,
+  },
+  {
+    method: "PATCH",
+    path: "/api/v1/config",
+    operationId: "patchConfig",
+    tag: "Config",
+    summary: "Update safe runtime config fields (rejects protected paths with 403)",
+    auth: "bearer",
+    body: ConfigPatchRequestSchema,
+    response: ConfigResponseSchema,
+  },
+  {
+    method: "GET",
+    path: "/api/v1/sources",
+    operationId: "listSources",
+    tag: "Config",
+    summary: "List configured L1/L2 sources and root directory health",
+    auth: "bearer",
+    response: SourcesListResponseSchema,
+  },
+  {
+    method: "POST",
+    path: "/api/v1/sources",
+    operationId: "createSource",
+    tag: "Config",
+    summary: "Create a new L1/L2 source policy validated by validateSources",
+    auth: "bearer",
+    responseStatus: 201,
+    body: CreateSourceRequestSchema,
+    response: SourceMutationResponseSchema,
+  },
+  {
+    method: "PATCH",
+    path: "/api/v1/sources/{id}",
+    operationId: "updateSource",
+    tag: "Config",
+    summary: "Update an existing source policy validated by validateSources",
+    auth: "bearer",
+    params: SourceIdParamsSchema,
+    body: UpdateSourceRequestSchema,
+    response: SourceMutationResponseSchema,
+  },
+  {
+    method: "DELETE",
+    path: "/api/v1/sources/{id}",
+    operationId: "deleteSource",
+    tag: "Config",
+    summary: "Remove a source registration from sources.yaml (never touches user files)",
+    auth: "bearer",
+    params: SourceIdParamsSchema,
+    response: DeleteSourceResponseSchema,
+  },
+  {
+    method: "GET",
+    path: "/api/v1/taxonomy",
+    operationId: "getTaxonomy",
+    tag: "Config",
+    summary: "Read taxonomy.md",
+    auth: "bearer",
+    response: TaxonomyResponseSchema,
+  },
+  {
+    method: "PUT",
+    path: "/api/v1/taxonomy",
+    operationId: "updateTaxonomy",
+    tag: "Config",
+    summary: "Atomically update taxonomy.md and reload pipeline context",
+    auth: "bearer",
+    body: UpdateTaxonomyRequestSchema,
+    response: TaxonomyResponseSchema,
+  },
+] as const satisfies readonly RouteContract[];

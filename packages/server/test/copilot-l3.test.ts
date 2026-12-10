@@ -140,7 +140,7 @@ describe("Web Copilot L3 tools", () => {
       piSessionFactory: fakePiFactoryCreator(requests, optionsSeen),
     });
     try {
-      const session = manager.create({ driver: "pi" });
+      const session = await manager.create({ driver: "pi" });
       const pending = await manager.sendMessage(session.id, "please mutate");
       expect(requests).toHaveLength(1);
       expect(requests[0]?.customTools?.map((tool) => tool.name)).toEqual(["demo_mutate"]);

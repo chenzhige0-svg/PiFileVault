@@ -13,6 +13,9 @@ data/*
 .env.*
 !.env.example
 
+# pi runtime model catalog cache, written next to config/models.json
+config/models-store.json
+
 # Python sidecar
 workers/extractor/.venv/
 workers/extractor/__pycache__/

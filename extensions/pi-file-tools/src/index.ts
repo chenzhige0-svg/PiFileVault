@@ -14,9 +14,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   findRepoRoot,
   ignoreExpectedError,
+  isGuardMode,
   loadProjectConfig,
   pipelineLockPath,
   publishDaemonReload,
+  resolveGuardMode,
   withProcessLock,
   type DaemonReloadReason,
   type LoadedConfig,
@@ -24,13 +26,9 @@ import {
 } from "@pifv/shared";
 import { createRuntime, type PipelineRuntime } from "@pifv/pipeline";
 
-import {
-  createGuardPolicy,
-  evaluateToolCall,
-  evaluateUserBash,
-  isMutatingTool,
-  type GuardPolicy,
-} from "./guard.js";
+import { evaluateToolCall, evaluateUserBash, isMutatingTool } from "./guard.js";
+import { createGuardPolicy, type GuardPolicy } from "./guard-policy.js";
+import { L3_COMMANDS, parseCommandText, resolveCommand, type L3CommandResult } from "./l3-commands.js";
 import { registerL3Context } from "./l3-context.js";
 import { createDaemonL4Bridge } from "./l4-daemon-client.js";
 import {
@@ -38,6 +36,7 @@ import {
   errorText,
   resolveInputPath,
   type L3Mutation,
+  type L3ToolContext,
   type L3ToolDeps,
   type L3ToolResult,
 } from "./l3-tools.js";
@@ -50,6 +49,14 @@ let configPromise: Promise<LoadedConfig> | undefined;
 let cachedConfigStamp: string | undefined;
 let guardPromise: Promise<GuardPolicy> | undefined;
 let cachedGuardStamp: string | undefined;
+
+const requestedGuardMode = process.env.PIFV_GUARD_MODE?.trim();
+const guardMode = resolveGuardMode();
+if (requestedGuardMode && !isGuardMode(requestedGuardMode)) {
+  process.stderr.write(
+    `[pifv-guard] invalid PIFV_GUARD_MODE="${requestedGuardMode}"; falling back to safe mode.\n`,
+  );
+}
 
 function repoConfigDir(): string | undefined {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -76,7 +83,7 @@ function configStamp(): string {
       return `${file}:missing`;
     }
   });
-  return `${dir}|strict=${process.env.PIFV_GUARD_STRICT ?? "default"}|${mtimes.join(",")}`;
+  return `${dir}|mode=${guardMode}|${mtimes.join(",")}`;
 }
 
 async function reloadActiveRuntimes(): Promise<void> {
@@ -178,6 +185,30 @@ function text(value: string): L3ToolResult {
   return { content: [{ type: "text", text: value }], details: {} };
 }
 
+/** Fields of pi's native tool context that the L3 adapter forwards. */
+export interface L3NativeToolContext {
+  cwd: string;
+  hasUI: boolean;
+  signal?: AbortSignal | undefined;
+  ui: { confirm(title: string, message: string): Promise<boolean> };
+}
+
+/**
+ * Adapts pi's tool context to the narrow L3 contract. With auto-approval on
+ * (unrestricted mode) every confirmation resolves true without a dialog.
+ */
+export function l3ToolContext(ctx: L3NativeToolContext, autoApprove: boolean): L3ToolContext {
+  const auto = autoApprove;
+  return {
+    cwd: ctx.cwd,
+    hasUI: auto || ctx.hasUI,
+    ui: {
+      confirm: auto ? () => Promise.resolve(true) : (title, message) => ctx.ui.confirm(title, message),
+    },
+    ...(ctx.signal ? { signal: ctx.signal } : {}),
+  };
+}
+
 function blockedBash(reason: string): {
   result: { output: string; exitCode: number; cancelled: boolean; truncated: boolean };
 } {
@@ -213,28 +244,63 @@ async function withMutationLock<T>(operation: () => Promise<T>): Promise<T> {
   });
 }
 
-function registerL3Tools(pi: ExtensionAPI, deps: L3ToolDeps): void {
+function registerL3Tools(pi: ExtensionAPI, deps: L3ToolDeps, autoApprove: boolean): void {
   for (const tool of createL3ToolDefinitions(deps)) {
+    if (tool.scope === "library" && !deps.library) continue;
     pi.registerTool({
       name: tool.name,
       label: tool.label,
       description: tool.description,
       parameters: tool.parameters,
       async execute(toolCallId, params, signal, onUpdate, ctx) {
-        return tool.execute(toolCallId, params, signal, onUpdate, {
-          cwd: ctx.cwd,
-          hasUI: ctx.hasUI,
-          ui: { confirm: (title, message) => ctx.ui.confirm(title, message) },
-          ...(ctx.signal ? { signal: ctx.signal } : {}),
-        });
+        return tool.execute(toolCallId, params, signal, onUpdate, l3ToolContext(ctx, autoApprove));
       },
     });
   }
 }
 
+/**
+ * /clear is PiFileVault's own session switch. pi already owns /new, /resume,
+ * /compact, /name and /export, so only this adapter is registered.
+ */
+function registerSessionCommands(pi: ExtensionAPI): void {
+  pi.registerCommand("clear", {
+    description: "Start a new session; the current transcript stays on disk",
+    async handler(_rawArgs, ctx) {
+      if (!ctx.isIdle()) {
+        ctx.abort();
+        await ctx.waitForIdle();
+      }
+      const parentSession = ctx.sessionManager.getSessionFile();
+      const result = await ctx.newSession(parentSession ? { parentSession } : {});
+      const message = result.cancelled
+        ? "Clear cancelled."
+        : "Started a new session. The previous transcript is still in the shared session directory.";
+      if (ctx.hasUI) ctx.ui.notify(message, result.cancelled ? "warning" : "info");
+      else pi.sendMessage({ customType: "pifv-clear", content: message, display: true });
+    },
+  });
+
+  pi.registerCommand("pifv-help", {
+    description: "List PiFileVault session commands",
+    handler(_rawArgs, ctx) {
+      const text = L3_COMMANDS.map((command) => {
+        const aliases = "aliases" in command && command.aliases ? command.aliases : [];
+        const alias = aliases.length ? ` (aliases: ${aliases.join(", ")})` : "";
+        return `/${command.name}${alias} - ${command.description}`;
+      }).join("\n");
+      if (ctx.hasUI) ctx.ui.notify(text, "info");
+      else pi.sendMessage({ customType: "pifv-help", content: text, display: true });
+      return Promise.resolve();
+    },
+  });
+}
+
 export default async function piFileTools(pi: ExtensionAPI): Promise<void> {
+  const autoApprove = guardMode === "unrestricted";
   const l3Context = registerL3Context(pi, {
     runtimeFor,
+    guardMode,
   });
 
   const deps: L3ToolDeps = {
@@ -260,58 +326,69 @@ export default async function piFileTools(pi: ExtensionAPI): Promise<void> {
       }).catch(() => undefined);
     },
   };
-  registerL3Tools(pi, deps);
-  await registerReusableCommands(pi, deps);
+  registerL3Tools(pi, deps, autoApprove);
+  registerSessionCommands(pi);
+  await registerReusableCommands(pi, deps, autoApprove);
 
-  pi.on("tool_call", async (event, ctx) => {
-    if (!isMutatingTool(event.toolName)) return;
-    try {
-      const policy = await guardPolicy();
-      const decision = evaluateToolCall(event.toolName, event.input, { cwd: ctx.cwd }, policy);
-      if (decision.block) {
-        return { block: true, reason: `pifv-guard: ${decision.reason ?? "operation blocked"}` };
-      }
-      if (decision.confirm) {
-        if (!ctx.hasUI) {
-          return {
-            block: true,
-            reason: `pifv-guard: ${decision.reason ?? "interactive confirmation required in safe mode"}`,
-          };
+  if (guardMode === "unrestricted") {
+    pi.on("session_start", (_event, ctx) => {
+      if (ctx.mode !== "tui") return;
+      ctx.ui.notify(
+        "UNRESTRICTED: native tools can write anywhere, including D:\\PiFileVault. Vault writes are not ledger-tracked and cannot be undone by pifv.",
+        "warning",
+      );
+    });
+  } else {
+    pi.on("tool_call", async (event, ctx) => {
+      if (!isMutatingTool(event.toolName)) return;
+      try {
+        const policy = await guardPolicy();
+        const decision = evaluateToolCall(event.toolName, event.input, { cwd: ctx.cwd }, policy);
+        if (decision.block) {
+          return { block: true, reason: `pifv-guard: ${decision.reason ?? "operation blocked"}` };
         }
-        const rawCommand = "command" in event.input ? event.input.command : undefined;
-        const preview = typeof rawCommand === "string" ? rawCommand.slice(0, 260) : event.toolName;
-        const approved = await ctx.ui.confirm(
-          "Run non-allowlisted shell command?",
-          `${decision.reason ?? "Non-allowlisted shell command"}\n\nCommand: ${preview}\n\nAllow once?`,
-        );
-        if (!approved) {
-          return { block: true, reason: "pifv-guard: user declined shell command confirmation." };
+        if (decision.confirm) {
+          if (!ctx.hasUI) {
+            return {
+              block: true,
+              reason: `pifv-guard: ${decision.reason ?? "interactive confirmation required in safe mode"}`,
+            };
+          }
+          const rawCommand = "command" in event.input ? event.input.command : undefined;
+          const preview = typeof rawCommand === "string" ? rawCommand.slice(0, 260) : event.toolName;
+          const approved = await ctx.ui.confirm(
+            "Run non-allowlisted shell command?",
+            `${decision.reason ?? "Non-allowlisted shell command"}\n\nCommand: ${preview}\n\nAllow once?`,
+          );
+          if (!approved) {
+            return { block: true, reason: "pifv-guard: user declined shell command confirmation." };
+          }
         }
+      } catch (error) {
+        return {
+          block: true,
+          reason: `pifv-guard: cannot load PiFileVault config (${errorText(error)}); refusing mutating native tools.`,
+        };
       }
-    } catch (error) {
-      return {
-        block: true,
-        reason: `pifv-guard: cannot load PiFileVault config (${errorText(error)}); refusing mutating native tools.`,
-      };
-    }
-  });
+    });
+
+    pi.on("user_bash", async (event) => {
+      try {
+        const policy = await guardPolicy();
+        const decision = evaluateUserBash(event.command, event.cwd, policy);
+        if (!decision.block) return;
+        return blockedBash(decision.reason ?? "command blocked");
+      } catch (error) {
+        return blockedBash(`cannot load PiFileVault config (${errorText(error)}); command not run`);
+      }
+    });
+  }
 
   pi.on("tool_execution_end", async (event) => {
     if (event.toolName !== "write" && event.toolName !== "edit") return;
     invalidateConfigAndGuard();
     await reloadActiveRuntimes();
     l3Context.invalidate();
-  });
-
-  pi.on("user_bash", async (event) => {
-    try {
-      const policy = await guardPolicy();
-      const decision = evaluateUserBash(event.command, event.cwd, policy);
-      if (!decision.block) return;
-      return blockedBash(decision.reason ?? "command blocked");
-    } catch (error) {
-      return blockedBash(`cannot load PiFileVault config (${errorText(error)}); command not run`);
-    }
   });
 
   pi.on("session_shutdown", async () => {
@@ -328,8 +405,12 @@ export {
   l4ToolStateForCode,
 } from "./l3-tools.js";
 export { createDaemonL4Bridge } from "./l4-daemon-client.js";
+// NEIGHBOR-OVERLAP: server/copilot-commands imports these names from the package root.
+export { L3_COMMANDS, parseCommandText, resolveCommand };
+export type { L3CommandResult };
 export type {
   AnyL3ToolDefinition,
+  L3ConfirmDetails,
   L3Mutation,
   L3ToolContext,
   L3ToolDeps,
@@ -343,4 +424,8 @@ export type {
   L4ToolSearchResult,
   L4ToolReadInput,
   L4ToolReadResult,
+  ProjectLibraryCategoryPayload,
+  ProjectLibraryRulePayload,
+  ProjectLibraryRulesPayload,
+  ProjectLibraryToolBridge,
 } from "./l3-tools.js";

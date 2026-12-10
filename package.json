@@ -28,7 +28,8 @@
     "dev:cli": "tsx packages/cli/src/index.ts",
     "init-sandbox": "pnpm cli init-sandbox",
     "status": "pnpm cli status",
-    "copilot": "pnpm cli copilot"
+    "copilot": "pnpm cli copilot",
+    "copilot:unrestricted": "pnpm cli copilot --mode unrestricted"
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",

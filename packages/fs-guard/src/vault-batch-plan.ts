@@ -12,8 +12,11 @@ import { resolveDirectPath } from "./paths.js";
 export const VAULT_BATCH_ADAPTER = "l3-vault-batch";
 export const VAULT_BATCH_MAX_FILES = 100;
 export const VAULT_ARTIFACT_MAX_BYTES = 256 * 1024;
+export const VAULT_BATCH_MAX_ARTIFACTS = 8;
+export const VAULT_BATCH_MAX_DIRECTORIES = 32;
 const ARTIFACT_TYPES = new Set([".csv", ".tsv", ".md", ".txt", ".json"]);
 const RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i;
+const LIBRARY_STORE_SEGMENT = ".pifv-libraries";
 
 export type VaultFileAction =
   | { action: "move" | "copy" | "rename"; sourcePath: string; targetPath: string; reason: string }
@@ -25,9 +28,25 @@ export interface VaultArtifactRequest {
   reason: string;
 }
 
+/** Caller-owned provenance carried into the transaction record. */
+export interface VaultBatchMeta {
+  sourceId?: string;
+  project?: string;
+  notes?: string;
+  contractVersion?: number;
+  contractSha256?: string;
+}
+
 export type VaultBatchRequest =
-  | { kind: "files"; actions: VaultFileAction[]; cleanupDirs: string[] }
-  | { kind: "artifact"; artifact: VaultArtifactRequest };
+  | { kind: "files"; actions: VaultFileAction[]; cleanupDirs: string[]; meta?: VaultBatchMeta }
+  | {
+      kind: "artifact";
+      /** Single-artifact form kept for older callers. */
+      artifact?: VaultArtifactRequest;
+      artifacts?: VaultArtifactRequest[];
+      directories?: string[];
+      meta?: VaultBatchMeta;
+    };
 
 export interface VaultBatchScope {
   sandboxRoot: string;
@@ -92,6 +111,41 @@ async function workspaceTarget(scope: VaultBatchScope, file: string): Promise<st
     throw new FsGuardError("PATH_OUTSIDE_SANDBOX", `Protected or disallowed destination: ${resolved}`);
   }
   return resolved;
+}
+
+/**
+ * Directory destinations use the same workspace gate as files, plus two
+ * library-specific rules: they may never enter the rule store, and a declared
+ * directory must not already exist as a non-directory.
+ */
+async function workspaceDirectory(scope: VaultBatchScope, directory: string): Promise<string> {
+  const resolved = await workspaceTarget(scope, directory);
+  const relative = path.relative(scope.workspaceRoot, resolved);
+  if (
+    !relative ||
+    relative === "." ||
+    relative.split(path.sep).includes(LIBRARY_STORE_SEGMENT) ||
+    path.isAbsolute(relative) ||
+    relative.startsWith("..")
+  ) {
+    throw new FsGuardError("INVALID_PATH", `Invalid destination directory: ${directory}`);
+  }
+  const info = await statIfPresent(resolved);
+  if (info && (!info.isDirectory() || info.isSymbolicLink())) {
+    throw new FsGuardError("DEST_EXISTS", `Destination directory is occupied: ${resolved}`);
+  }
+  return resolved;
+}
+
+export function artifactRequests(request: VaultBatchRequest): VaultArtifactRequest[] {
+  if (request.kind !== "artifact") return [];
+  return [...(request.artifact ? [request.artifact] : []), ...(request.artifacts ?? [])];
+}
+
+/** Artifact payloads are addressed by destination path, never by request order. */
+export function artifactContentFor(request: VaultBatchRequest, destination: string): string | undefined {
+  const key = pathKey(destination);
+  return artifactRequests(request).find((entry) => pathKey(entry.targetPath) === key)?.content;
 }
 
 function reasonText(reason: string): string {
@@ -172,25 +226,59 @@ export async function prepareVaultBatch(
   };
 
   if (request.kind === "artifact") {
-    const { artifact } = request;
-    const target = await workspaceTarget(scope, artifact.targetPath);
-    artifactBytes = Buffer.byteLength(artifact.content);
-    if (
-      !ARTIFACT_TYPES.has(path.extname(target).toLowerCase()) ||
-      artifactBytes > VAULT_ARTIFACT_MAX_BYTES ||
-      artifact.content.includes("\0")
-    ) {
-      throw new Error("Artifacts require UTF-8 .md, .csv, .tsv, .txt or .json content within 256 KiB");
+    const artifacts = artifactRequests(request);
+    const directories = request.directories ?? [];
+    if (artifacts.length < 1 || artifacts.length > VAULT_BATCH_MAX_ARTIFACTS) {
+      throw new Error(`Provide 1–${VAULT_BATCH_MAX_ARTIFACTS} artifact files`);
     }
-    let previous: { srcPath: string; hashBefore: string } | undefined;
-    if (await statIfPresent(target)) {
-      await ensureFile(target);
-      previous = { srcPath: await trashTarget(target, 0), hashBefore: await sha256File(target) };
+    if (directories.length > VAULT_BATCH_MAX_DIRECTORIES) {
+      throw new Error(`Provide at most ${VAULT_BATCH_MAX_DIRECTORIES} directories`);
     }
-    const hashAfter = createHash("sha256").update(artifact.content).digest("hex");
-    operations.push({ type: "write-artifact", strategy: "copy", dstPath: target, hashAfter, ...previous });
-    reasons.push(`write-artifact ${target} | ${reasonText(artifact.reason)}`);
-    await includeMissingParents(target, scope, missing);
+    if (artifacts.length + directories.length > VAULT_BATCH_MAX_FILES) {
+      throw new Error(`A project contract batch may not exceed ${VAULT_BATCH_MAX_FILES} operations`);
+    }
+
+    const declared: string[] = [];
+    const declaredKeys = new Set<string>();
+    for (const directory of directories) {
+      const resolved = await workspaceDirectory(scope, directory);
+      const key = pathKey(resolved);
+      if (declaredKeys.has(key)) continue;
+      declaredKeys.add(key);
+      declared.push(resolved);
+      missing.set(key, resolved);
+    }
+
+    let bytes = 0;
+    const artifactTargets = new Set<string>();
+    for (const artifact of artifacts) {
+      const target = await workspaceTarget(scope, artifact.targetPath);
+      const key = pathKey(target);
+      if (artifactTargets.has(key)) throw new Error(`Artifact target is listed more than once: ${target}`);
+      artifactTargets.add(key);
+      const size = Buffer.byteLength(artifact.content);
+      bytes += size;
+      if (
+        !ARTIFACT_TYPES.has(path.extname(target).toLowerCase()) ||
+        size > VAULT_ARTIFACT_MAX_BYTES ||
+        artifact.content.includes("\0")
+      ) {
+        throw new Error("Artifacts require UTF-8 .md, .csv, .tsv, .txt or .json content within 256 KiB");
+      }
+      let previous: { srcPath: string; hashBefore: string } | undefined;
+      if (await statIfPresent(target)) {
+        await ensureFile(target);
+        previous = {
+          srcPath: await trashTarget(target, operations.length),
+          hashBefore: await sha256File(target),
+        };
+      }
+      const hashAfter = createHash("sha256").update(artifact.content).digest("hex");
+      operations.push({ type: "write-artifact", strategy: "copy", dstPath: target, hashAfter, ...previous });
+      reasons.push(`write-artifact ${target} | ${reasonText(artifact.reason)}`);
+      await includeMissingParents(target, scope, missing);
+    }
+    artifactBytes = bytes;
   } else {
     if (
       request.actions.length > VAULT_BATCH_MAX_FILES ||
@@ -238,11 +326,20 @@ export async function prepareVaultBatch(
 
   const ordered = [
     ...[...missing.values()]
-      .sort((a, b) => a.length - b.length)
+      .sort(
+        (a, b) =>
+          a.split(path.sep).length - b.split(path.sep).length || a.length - b.length || a.localeCompare(b),
+      )
       .map((dstPath) => ({ type: "mkdir", strategy: "move", dstPath }) as const),
     ...operations,
     ...cleanup.map((srcPath) => ({ type: "remove-empty-dir", strategy: "move", srcPath }) as const),
   ];
+  const meta = request.meta;
+  const provenance = [
+    meta?.contractVersion !== undefined ? `contractVersion=${meta.contractVersion}` : "",
+    meta?.contractSha256 ? `contractSha256=${meta.contractSha256}` : "",
+  ].filter((entry) => Boolean(entry));
+  const notes = [meta?.notes, ...provenance, reasons.join("\n")].filter((entry) => Boolean(entry)).join("\n");
   return {
     request,
     ...(artifactBytes !== undefined ? { artifactBytes } : {}),
@@ -252,7 +349,9 @@ export async function prepareVaultBatch(
       dryRun: false,
       status: "pending",
       adapterId: VAULT_BATCH_ADAPTER,
-      notes: reasons.join("\n"),
+      ...(meta?.sourceId ? { sourceId: meta.sourceId } : {}),
+      ...(meta?.project ? { project: meta.project } : {}),
+      ...(notes ? { notes } : {}),
       operations: ordered.map((op, seq) => ({ ...op, seq, createdAt, status: "pending" })),
     },
   };

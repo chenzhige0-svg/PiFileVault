@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { RouterInput } from "./types.js";
 import { RouterError } from "./types.js";
+import { validateSubmittedTargetDir } from "./submit-target.js";
 
 /**
  * Wire shape returned by the model. Keep this close to
@@ -38,6 +39,9 @@ export function planFromDecision(input: RouterInput, raw: unknown): ActionPlan {
     );
   }
   const decision: RouterDecision = parsed.data;
+  validateSubmittedTargetDir(decision.targetDir, {
+    workspaceDir: input.directoryPolicy?.workspaceDir ?? "Workspace",
+  });
   return {
     sourcePath: input.profile.path,
     targetDir: decision.targetDir,

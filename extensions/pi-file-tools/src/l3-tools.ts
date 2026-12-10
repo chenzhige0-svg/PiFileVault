@@ -11,6 +11,7 @@ import { skillTools } from "./l3-tools-skills.js";
 import { workflowTools } from "./workflow-tools.js";
 import { vaultReadTools } from "./vault-read-tools.js";
 import { l4Tools } from "./l4-tools.js";
+import { projectLibraryTools } from "./library-tools.js";
 
 /**
  * One registry serves the TUI extension and the Web Copilot. Tool bodies never
@@ -31,6 +32,7 @@ export function createL3ToolDefinitions(deps: L3ToolDeps): AnyL3ToolDefinition[]
     ...sourceTools(deps),
     ...extensionTools(deps),
     ...workflowTools(deps),
+    ...projectLibraryTools(deps),
   ];
 }
 

@@ -1,9 +1,10 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { AnyL3ToolDefinition, L3ToolContext } from "@pifv/pi-file-tools";
+import type { AnyL3ToolDefinition, L3ConfirmDetails, L3ToolContext } from "@pifv/pi-file-tools";
 
 export interface CopilotToolOptions {
   cwd: string;
-  confirm(toolName: string, title: string, message: string): Promise<boolean>;
+  sessionId?: string;
+  confirm(toolName: string, title: string, message: string, details?: L3ConfirmDetails): Promise<boolean>;
   signal?: AbortSignal;
 }
 
@@ -26,7 +27,10 @@ export function toPiToolDefinitions(
       const context: L3ToolContext = {
         cwd: options.cwd,
         hasUI: true,
-        ui: { confirm: (title, message) => options.confirm(tool.name, title, message) },
+        ui: {
+          confirm: (title, message, details) => options.confirm(tool.name, title, message, details),
+        },
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(activeSignal ? { signal: activeSignal } : {}),
       };
       return tool.execute(toolCallId, params, signal, onUpdate, context);

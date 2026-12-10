@@ -3,10 +3,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import os from "node:os";
 import path from "node:path";
 
+import type { CopilotDriver } from "@pifv/api-contract";
 import type { ConfigOverrides, LoadedConfig, RouterMode } from "@pifv/shared";
 import { loadProjectConfig } from "@pifv/shared";
 import { initSandbox } from "@pifv/fs-guard";
 import type { PipelineRuntime, RuntimeOptions } from "@pifv/pipeline";
+import type { createPiSdkSessionFactory } from "@pifv/pi-bridge";
 import { createApp, createServerHost, type ServerHost } from "@pifv/server";
 
 const WORKSPACE_DIRS = [
@@ -28,6 +30,7 @@ export interface ServerFixture {
   tempDir: string;
   sandboxRoot: string;
   sourceRoot: string;
+  sourceRoots: Record<string, string>;
   configDir: string;
   config: LoadedConfig;
   host: ServerHost;
@@ -42,6 +45,8 @@ export async function createServerFixture(
   options: {
     noAuth?: boolean;
     routerMode?: RouterMode;
+    /** `null` leaves the driver unset so the host derives it from router.mode. */
+    copilotDriver?: CopilotDriver | null;
     overrides?: ConfigOverrides;
     reloadConfig?: () => Promise<LoadedConfig>;
     runtimeFactory?: (config: LoadedConfig, options: RuntimeOptions) => Promise<PipelineRuntime>;
@@ -51,9 +56,20 @@ export async function createServerFixture(
       maxFiles?: number;
       maxHashBytes?: number;
     };
+    piSessionFactory?: typeof createPiSdkSessionFactory;
+    projectLibrary?: {
+      previewTtlMs?: number;
+      maxBatchFiles?: number;
+    };
+    /** Extra sources written into sources.yaml; roots default under tempDir/sources/<id>. */
+    extraSources?: Array<Record<string, unknown> & { id: string; root?: string }>;
+    /** Reuse an existing root, for restart tests that keep the same ledger path. */
+    tempDir?: string;
+    /** Set false to keep the temp root after close. */
+    cleanup?: boolean;
   } = {},
 ): Promise<ServerFixture> {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), "pifv-server-"));
+  const tempDir = options.tempDir ?? (await mkdtemp(path.join(os.tmpdir(), "pifv-server-")));
   const sandboxRoot = path.join(tempDir, "sandbox");
   const sourceRoot = path.join(sandboxRoot, "_Inbox_Test");
   const configDir = path.join(tempDir, "config");
@@ -138,6 +154,14 @@ export async function createServerFixture(
     },
   };
 
+  const sourceRoots: Record<string, string> = { "test-source": sourceRoot };
+  const extraSources = (options.extraSources ?? []).map((entry) => {
+    const root = entry.root ?? path.join(tempDir, "sources", entry.id);
+    sourceRoots[entry.id] = root;
+    return { ...entry, root };
+  });
+  await Promise.all(extraSources.map((entry) => mkdir(entry.root, { recursive: true })));
+
   const sources = {
     sources: [
       {
@@ -151,6 +175,7 @@ export async function createServerFixture(
         ignoreExtensions: [],
         ignoreNamePatterns: [],
       },
+      ...extraSources,
     ],
   };
 
@@ -168,12 +193,14 @@ export async function createServerFixture(
   const config = await loadProjectConfig({ configDir });
   const host = await createServerHost({
     config,
-    copilotDriver: "mock",
+    ...(options.copilotDriver === null ? {} : { copilotDriver: options.copilotDriver ?? "mock" }),
     noAuth: options.noAuth,
     ...(options.routerMode ? { routerMode: options.routerMode } : {}),
     ...(options.overrides ? { overrides: options.overrides } : {}),
     ...(options.reloadConfig ? { reloadConfig: options.reloadConfig } : {}),
     ...(options.runtimeFactory ? { runtimeFactory: options.runtimeFactory } : {}),
+    ...(options.piSessionFactory ? { piSessionFactory: options.piSessionFactory } : {}),
+    ...(options.projectLibrary ? { projectLibrary: options.projectLibrary } : {}),
     retryIntervalMs: 60_000,
     l4: options.l4 ?? { reconcileIntervalMs: 0 },
   });
@@ -198,6 +225,7 @@ export async function createServerFixture(
     tempDir,
     sandboxRoot,
     sourceRoot,
+    sourceRoots,
     configDir,
     config,
     host,
@@ -207,7 +235,9 @@ export async function createServerFixture(
     authed,
     close: async () => {
       await host.close();
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      if (options.cleanup !== false) {
+        await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      }
     },
   };
 }
@@ -252,6 +282,14 @@ export function jsonStr(obj: JsonObject, key: string): string {
   const value = obj[key];
   if (typeof value !== "string") throw new Error(`Expected string at ${key}`);
   return value;
+}
+
+export function jsonStrings(obj: JsonObject, key: string): string[] {
+  const value = obj[key];
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new Error(`Expected string array at ${key}`);
+  }
+  return value.map((entry) => String(entry));
 }
 
 export async function jsonBody(response: Response): Promise<JsonObject> {

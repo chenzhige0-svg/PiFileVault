@@ -53,6 +53,8 @@ export class InternalSession {
   approvalSignal?: () => void;
   /** Cumulative text of the current pi assistant message, used for deltas. */
   piMessageText = "";
+  /** Provider/transport error reported by the assistant message, if any. */
+  piErrorMessage?: string;
 
   constructor(
     session: CopilotSession,
@@ -142,6 +144,8 @@ export class InternalSession {
     message?: {
       role?: string;
       content?: string | Array<{ type?: string; text?: string }>;
+      stopReason?: string;
+      errorMessage?: string;
     };
   }): void {
     if (event.type === "tool_execution_start" && event.toolName) {
@@ -169,10 +173,15 @@ export class InternalSession {
     }
     if (event.type === "message_start") {
       this.piMessageText = "";
+      this.piErrorMessage = undefined;
       return;
     }
     const message = event.message;
     if (!message || message.role !== "assistant") return;
+    if (message.stopReason === "error" && message.errorMessage) {
+      this.piErrorMessage = message.errorMessage;
+      return;
+    }
     const text =
       typeof message.content === "string"
         ? message.content

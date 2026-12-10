@@ -100,6 +100,8 @@ Move-Item C:\\inbox\\a.pdf C:\\vault\\a.pdf
     });
     const validation = await validateSkillDirectory(result.skillDir);
     expect(validation.valid).toBe(true);
+    expect(validation.name).toBe("resume-sort");
+    expect(validation.description).toContain("Sort resumes");
     expect((await discoverSkills(root)).map((skill) => skill.id)).toContain("resume-sort");
     await expect(scaffoldSkill(root, "resume-sort", { description: "duplicate" })).rejects.toThrow(
       /already exists/i,

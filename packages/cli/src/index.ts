@@ -1,8 +1,16 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
-import { CACHE_SUBTYPES, type CacheSubtype, type RouterMode, type SourceContext } from "@pifv/shared";
+import {
+  CACHE_SUBTYPES,
+  isGuardMode,
+  type CacheSubtype,
+  type GuardMode,
+  type RouterMode,
+  type SourceContext,
+} from "@pifv/shared";
 import {
   defaultSkillsRoot,
   discoverSkills,
@@ -45,10 +53,28 @@ import {
 } from "@pifv/watcher";
 import { Command } from "commander";
 
-import { buildCopilotLaunch, runCopilot } from "./copilot.js";
+import { buildCopilotLaunch, describeCopilotLaunch, runCopilot } from "./copilot.js";
 import { registerL2Commands } from "./l2-commands.js";
 import { startMaintenanceLoops } from "./maintenance-loop.js";
+import { registerReviewRejudgeCommand } from "./review-rejudge.js";
 import { registerWorkflowCommands } from "./workflow-commands.js";
+
+/**
+ * Loads repo-local model credentials without requiring a shell export. Node
+ * does not overwrite variables already present, so an explicit export still
+ * wins. `.env` is gitignored; models.json only references the variable name.
+ */
+function loadLocalEnv(): void {
+  const candidates = new Set([
+    path.resolve(".env"),
+    path.resolve(import.meta.dirname, "..", "..", "..", ".env"),
+  ]);
+  for (const file of candidates) {
+    if (existsSync(file)) process.loadEnvFile(file);
+  }
+}
+
+loadLocalEnv();
 
 interface GlobalOptions {
   configDir?: string;
@@ -1057,7 +1083,9 @@ program
   .description("launch pi in the PiFileVault repo with the L3 extension and skills preloaded")
   .option("--print <prompt>", "run one prompt in pi print mode instead of an interactive session")
   .option("--no-approve", "do not trust project-local .pi resources for this run")
-  .option("--dev", "unlock repository source editing (sets PIFV_GUARD_STRICT=0)", false)
+  .option("--mode <mode>", "guard mode: safe, dev, or unrestricted (default: safe)")
+  .option("--dev", "alias for --mode dev", false)
+  .option("--native", "keep your own pi extensions, global skills and AGENTS.md loaded", false)
   .option(
     "--skill <path>",
     "extra skill file or directory (repeatable)",
@@ -1070,46 +1098,49 @@ program
   .action(
     async (
       piArgs: string[],
-      local: { print?: string; approve: boolean; dev: boolean; skill: string[]; dryRun: boolean },
+      local: {
+        print?: string;
+        approve: boolean;
+        mode?: string;
+        dev: boolean;
+        native: boolean;
+        skill: string[];
+        dryRun: boolean;
+      },
       command: Command,
     ) => {
       const options = asGlobal(command);
+      const requestedMode = local.mode;
+      if (requestedMode !== undefined && !isGuardMode(requestedMode)) {
+        throw new Error(`Invalid --mode "${requestedMode}". Use safe, dev, or unrestricted.`);
+      }
+      if (local.dev && requestedMode !== undefined && requestedMode !== "dev") {
+        throw new Error(`--dev conflicts with --mode ${requestedMode}. --dev is an alias for --mode dev.`);
+      }
+      const mode: GuardMode = local.dev ? "dev" : (requestedMode ?? "safe");
+
       const config = await loadConfig(options);
       const launch = buildCopilotLaunch({
         config,
         approve: local.approve,
-        ...(local.dev ? { dev: true } : {}),
+        mode,
+        ...(local.native ? { native: true } : {}),
         ...(local.print ? { print: local.print } : {}),
         ...(piArgs.length > 0 ? { piArgs } : {}),
         ...(local.skill.length > 0 ? { extraSkills: local.skill } : {}),
       });
 
       if (local.dryRun) {
-        output(
-          {
-            command: launch.command,
-            args: launch.args,
-            cwd: launch.cwd,
-            env: {
-              PIFV_CONFIG_DIR: launch.env.PIFV_CONFIG_DIR,
-              PIFV_SANDBOX_ROOT: launch.env.PIFV_SANDBOX_ROOT,
-              PIFV_DB_PATH: launch.env.PIFV_DB_PATH,
-              PIFV_ROUTER: launch.env.PIFV_ROUTER,
-              PIFV_GUARD_STRICT: launch.env.PIFV_GUARD_STRICT,
-              PIFV_COPILOT_DEV: launch.env.PIFV_COPILOT_DEV,
-            },
-          },
-          options.json ?? false,
-          () => {
-            console.log(`cwd: ${launch.cwd}`);
-            console.log(`mode: ${local.dev ? "dev (PIFV_GUARD_STRICT=0)" : "safe (PIFV_GUARD_STRICT=1)"}`);
-            console.log(launch.display);
-          },
-        );
+        const summary = describeCopilotLaunch(launch);
+        output(summary, options.json ?? false, () => {
+          console.log(`cwd: ${summary.cwd}`);
+          console.log(`mode: ${summary.mode} (PIFV_GUARD_MODE=${summary.env.PIFV_GUARD_MODE})`);
+          console.log(launch.display);
+        });
         return;
       }
 
-      console.log(`Launching pi with the PiFileVault extension (${config.repoRoot})`);
+      console.log(`Launching pi with the PiFileVault extension (${config.repoRoot}, mode=${mode})`);
       const code = await runCopilot(launch);
       if (code !== 0) process.exitCode = code;
     },
@@ -1153,6 +1184,8 @@ program
   });
 
 const review = program.command("review").description("inspect and resolve files parked in _Review");
+
+registerReviewRejudgeCommand(review);
 
 review
   .command("list")

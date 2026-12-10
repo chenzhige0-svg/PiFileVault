@@ -1,20 +1,31 @@
-import path from "node:path";
-
 import type {
   ApplyPlanResponse,
-  CopilotApprovalRequest,
   CopilotDriver,
   CopilotMessage,
   CopilotMessageResponse,
   CopilotSession,
+  CopilotSessionPatch,
 } from "@pifv/api-contract";
 import type { PipelineRuntime } from "@pifv/pipeline";
 import type { AnyL3ToolDefinition } from "@pifv/pi-file-tools";
+import { parseCommandText, resolveCommand } from "@pifv/pi-file-tools";
 import { ignoreExpectedError } from "@pifv/shared";
 import { createPiSdkSessionFactory } from "@pifv/pi-bridge";
 
-import { toPiToolDefinitions } from "./copilot-l3.js";
-import { InternalSession, newId, type PendingAction } from "./copilot-session.js";
+import { abortSession, requestApproval, resolveApproval } from "./copilot-approvals.js";
+import { CopilotCommandService } from "./copilot-command-service.js";
+import { matchesSessionQuery, runCopilotCommand, type CopilotCommandOutcome } from "./copilot-commands.js";
+import { runMockTurn } from "./copilot-mock.js";
+import { PiTurnRunner } from "./copilot-pi-runner.js";
+import { applyAutoTitle, restoreCopilotSession } from "./copilot-restore.js";
+import { InternalSession, newId } from "./copilot-session.js";
+import {
+  CopilotSessionStore,
+  assertCopilotSessionId,
+  copilotMetaFromRecord,
+  defaultCopilotMeta,
+  type CopilotSessionMeta,
+} from "./copilot-store.js";
 import { ServerError } from "./errors.js";
 import type { EventBus } from "./event-bus.js";
 
@@ -22,6 +33,8 @@ export interface CopilotManagerOptions {
   getRuntime: () => PipelineRuntime;
   events: EventBus;
   defaultDriver?: CopilotDriver;
+  /** Resolves the default when `defaultDriver` is omitted; follows router mode. */
+  getDefaultDriver?: () => CopilotDriver;
   applyPlan?: (planId: string, sourcePaths?: string[]) => Promise<ApplyPlanResponse>;
   /** Transport-neutral L3 tools shared with the TUI extension. */
   l3Tools?: readonly AnyL3ToolDefinition[];
@@ -29,6 +42,18 @@ export interface CopilotManagerOptions {
   skillRoots?: string[];
   /** Test seam; production uses the pi TypeScript SDK. */
   piSessionFactory?: typeof createPiSdkSessionFactory;
+  /** Application-state repository; usually built from `dataDir`. */
+  store?: CopilotSessionStore;
+  /** `<repo>/data/copilot` by default from ServerHost. */
+  dataDir?: string;
+}
+
+export interface CopilotListOptions {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  archived?: boolean;
+  pinned?: boolean;
 }
 
 function cloneSession(session: CopilotSession): CopilotSession {
@@ -36,61 +61,151 @@ function cloneSession(session: CopilotSession): CopilotSession {
 }
 
 /**
- * In-memory Web Copilot. The mock driver is deterministic and offline; the pi
- * driver opens one confined SDK session per conversation with the shared L3
- * tool set and skills loaded. Mutating actions always surface as a pending
- * approval and resume only after an explicit `approvals/:approvalId` decision.
+ * Web Copilot manager. The HTTP identity is `CopilotSession.id`; pi JSONL
+ * transcripts are the model context and live in a separate directory. Session
+ * projections persist under `data/copilot/sessions`, and at most three live pi
+ * handles stay open, with idle ones evicted by `updatedAt` LRU.
  */
 export class CopilotManager {
   private readonly getRuntime: () => PipelineRuntime;
   private readonly events: EventBus;
-  private readonly defaultDriver: CopilotDriver;
+  private readonly defaultDriver?: CopilotDriver;
+  private readonly getDefaultDriver?: () => CopilotDriver;
   private readonly applyPlan?: (planId: string, sourcePaths?: string[]) => Promise<ApplyPlanResponse>;
   private readonly l3Tools: readonly AnyL3ToolDefinition[];
   private readonly skillRoots: string[];
   private readonly piSessionFactory: typeof createPiSdkSessionFactory;
+  private readonly store?: CopilotSessionStore;
   private readonly sessions = new Map<string, InternalSession>();
+  private readonly meta = new Map<string, CopilotSessionMeta>();
+  private readonly saveTimers = new Map<string, NodeJS.Timeout>();
+  private readonly unsubscribeEvents: () => void;
+  private readonly piRunner: PiTurnRunner;
+  private readonly commandService: CopilotCommandService;
   private piFactory?: ReturnType<typeof createPiSdkSessionFactory>;
+  private activeSessionId?: string;
+  private initialized = false;
 
   constructor(options: CopilotManagerOptions) {
     this.getRuntime = options.getRuntime;
     this.events = options.events;
-    this.defaultDriver = options.defaultDriver ?? "mock";
+    this.defaultDriver = options.defaultDriver;
+    this.getDefaultDriver = options.getDefaultDriver;
     this.applyPlan = options.applyPlan;
     this.l3Tools = options.l3Tools ?? [];
     this.skillRoots = options.skillRoots ?? [];
     this.piSessionFactory = options.piSessionFactory ?? createPiSdkSessionFactory;
+    this.store = options.store ?? (options.dataDir ? new CopilotSessionStore(options.dataDir) : undefined);
+    this.unsubscribeEvents = this.events.subscribe((event) => {
+      if (event.type === "copilot.event" && this.store) this.scheduleSave(event.payload.sessionId);
+    });
+    this.piRunner = new PiTurnRunner({
+      getRuntime: () => this.getRuntime(),
+      getPiFactory: () => this.getPiFactory(),
+      l3Tools: this.l3Tools,
+      ...(this.store ? { store: this.store } : {}),
+      metaFor: (sessionId) => this.metaFor(sessionId),
+      requestApproval,
+      saveSession: (sessionId) => this.saveSession(sessionId),
+      scheduleSave: (sessionId) => this.scheduleSave(sessionId),
+      evictIdleHandles: (reserve) => this.evictIdleHandles(reserve),
+    });
+    this.commandService = new CopilotCommandService({
+      // NEIGHBOR-OVERLAP: command runtime needs the manager's list/get; no approval logic touched.
+      list: (options) => this.list(options ?? {}),
+      get: (sessionId) => this.get(sessionId),
+      require: (sessionId) => this.require(sessionId),
+      create: (input) => this.create(input),
+      patchSession: (sessionId, patch) => this.patchSession(sessionId, patch),
+      saveSession: (sessionId) => this.saveSession(sessionId),
+      setActiveSession: (sessionId) => this.setActiveSession(sessionId),
+      metaFor: (sessionId) => this.metaFor(sessionId),
+      piRunner: this.piRunner,
+      getRuntime: () => this.getRuntime(),
+    });
   }
 
-  list(): CopilotSession[] {
-    return [...this.sessions.values()]
-      .map((session) => cloneSession(session.public))
-      .sort((left, right) => right.createdAt - left.createdAt);
+  async init(): Promise<void> {
+    if (this.initialized) return;
+    this.initialized = true;
+    if (!this.store) return;
+    await this.store.init();
+    for (const record of this.store.recordsSnapshot()) {
+      const restored = restoreCopilotSession(record.session);
+      this.sessions.set(restored.session.id, new InternalSession(restored.session, this.events));
+      this.meta.set(restored.session.id, copilotMetaFromRecord(record));
+      if (restored.changed) await this.saveSession(restored.session.id).catch(ignoreExpectedError);
+    }
+    const prefs = this.store.getPrefs();
+    this.activeSessionId =
+      prefs.activeSessionId && this.sessions.has(prefs.activeSessionId) ? prefs.activeSessionId : undefined;
+    if (prefs.activeSessionId && !this.activeSessionId) {
+      await this.store.setPrefs({}).catch(ignoreExpectedError);
+    }
+  }
+
+  list(options: CopilotListOptions = {}): { items: CopilotSession[]; total: number } {
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    const offset = Math.max(0, options.offset ?? 0);
+    const filtered = [...this.sessions.values()]
+      .filter((internal) => {
+        const meta = this.metaFor(internal.public.id);
+        if (options.archived !== undefined && meta.archived !== options.archived) return false;
+        if (options.pinned !== undefined && meta.pinned !== options.pinned) return false;
+        if (options.q && !matchesSessionQuery(internal.public, options.q)) return false;
+        return true;
+      })
+      .sort((left, right) => right.public.updatedAt - left.public.updatedAt);
+    return {
+      items: filtered.slice(offset, offset + limit).map((internal) => cloneSession(internal.public)),
+      total: filtered.length,
+    };
   }
 
   get(sessionId: string): CopilotSession {
     return cloneSession(this.require(sessionId).public);
   }
 
-  create(input: { title?: string; driver?: CopilotDriver } = {}): CopilotSession {
-    const driver = input.driver ?? this.defaultDriver;
+  async create(
+    input: { title?: string; driver?: CopilotDriver; context?: CopilotSession["context"] } = {},
+  ): Promise<CopilotSession> {
+    const driver = input.driver ?? this.defaultDriver ?? this.getDefaultDriver?.() ?? "mock";
+    const title = input.title?.trim() || "New session";
     const now = Date.now();
     const session: CopilotSession = {
       id: newId("cop"),
-      title: input.title ?? `Copilot session ${this.sessions.size + 1}`,
+      title,
       driver,
       status: "idle",
       createdAt: now,
       updatedAt: now,
       messages: [],
       pendingApprovals: [],
+      ...(input.context ? { context: input.context } : {}),
     };
     this.sessions.set(session.id, new InternalSession(session, this.events));
+    this.meta.set(session.id, { ...defaultCopilotMeta(), ...(input.title ? { titleSource: "user" } : {}) });
+    this.activeSessionId = session.id;
+    try {
+      await this.saveSession(session.id);
+      await this.store?.setPrefs({ activeSessionId: session.id });
+    } catch (error) {
+      this.sessions.delete(session.id);
+      this.meta.delete(session.id);
+      if (this.activeSessionId === session.id) this.activeSessionId = undefined;
+      throw error;
+    }
     return cloneSession(session);
   }
 
   async sendMessage(sessionId: string, content: string): Promise<CopilotMessageResponse> {
     const internal = this.require(sessionId);
+    const parsed = parseCommandText(content);
+    if (parsed && resolveCommand(parsed.name, parsed.args)) {
+      const outcome = await this.executeCommand(sessionId, parsed.name, parsed.args);
+      return { session: cloneSession(outcome.session), command: outcome.result };
+    }
+
     const session = internal.public;
     if (session.status === "running" || session.status === "waiting_approval") {
       throw new ServerError(409, "COPILOT_BUSY", `Session ${sessionId} is ${session.status}`);
@@ -103,8 +218,8 @@ export class CopilotManager {
       content,
       createdAt: Date.now(),
     });
+    applyAutoTitle(internal.public, this.metaFor(sessionId));
     internal.setStatus("running");
-
     const assistant: CopilotMessage = {
       id: newId("msg"),
       role: "assistant",
@@ -115,7 +230,7 @@ export class CopilotManager {
 
     try {
       if (session.driver === "pi") {
-        const outcome = await this.runPi(internal, content);
+        const outcome = await this.piRunner.run(internal, content);
         if (outcome.waitingApproval || internal.pendingActions.size > 0) {
           const pending = [...internal.pendingActions.values()][0];
           return {
@@ -125,7 +240,10 @@ export class CopilotManager {
         }
         internal.completeAssistant(outcome.text);
       } else {
-        const outcome = await this.runMock(internal, content);
+        const outcome = await runMockTurn(internal, content, {
+          getRuntime: this.getRuntime,
+          ...(this.applyPlan ? { applyPlan: this.applyPlan } : {}),
+        });
         if (outcome.kind === "approval") {
           internal.setStatus("waiting_approval");
           return {
@@ -138,6 +256,10 @@ export class CopilotManager {
     } catch (error) {
       if (!internal.abortRequested) internal.failSession(error);
       throw error;
+    } finally {
+      this.piRunner.syncSessionFile(internal);
+      await this.saveSession(sessionId).catch(ignoreExpectedError);
+      this.evictIdleHandles();
     }
 
     internal.activeMessageId = undefined;
@@ -148,144 +270,122 @@ export class CopilotManager {
     };
   }
 
+  // NEIGHBOR-OVERLAP: app/host still call reloadSkills; recreate idle handles so new skills are picked up.
+  async reloadSkills(): Promise<void> {
+    for (const internal of this.sessions.values()) {
+      if (internal.public.status === "running" || internal.public.status === "waiting_approval") continue;
+      internal.piHandle?.dispose();
+      internal.piHandle = undefined;
+    }
+    await this.piFactory?.reload?.();
+  }
+
+  // NEIGHBOR-OVERLAP: app.ts still calls exportSession; delegate to the command service.
+  exportSession(sessionId: string, format: "jsonl" | "md"): Promise<string> {
+    return this.commandService.exportSession(sessionId, format);
+  }
+
+  async executeCommand(
+    sessionId: string,
+    name: string,
+    args = "",
+    options: { force?: boolean } = {},
+  ): Promise<CopilotCommandOutcome> {
+    return runCopilotCommand(this.commandService, sessionId, name, args, options);
+  }
+
+  async patchSession(sessionId: string, patch: CopilotSessionPatch): Promise<CopilotSession> {
+    const internal = this.require(sessionId);
+    const meta = this.metaFor(sessionId);
+    if (patch.title !== undefined) {
+      const title = patch.title.trim();
+      if (!title) throw new ServerError(400, "BAD_REQUEST", "Session title must not be empty");
+      internal.public.title = title;
+      meta.titleSource = "user";
+    }
+    if (patch.pinned !== undefined) meta.pinned = patch.pinned;
+    if (patch.archived !== undefined) meta.archived = patch.archived;
+    internal.touch();
+    await this.saveSession(sessionId);
+    return cloneSession(internal.public);
+  }
+
+  async setActiveSession(sessionId: string | undefined): Promise<void> {
+    if (sessionId !== undefined) this.require(sessionId);
+    this.activeSessionId = sessionId;
+    await this.store?.setPrefs(sessionId ? { activeSessionId: sessionId } : {});
+  }
+
+  getActiveSession(): string | undefined {
+    return this.activeSessionId;
+  }
+
   async resolveApproval(
     sessionId: string,
     approvalId: string,
     approved: boolean,
     reason?: string,
   ): Promise<CopilotSession> {
-    const internal = this.require(sessionId);
-    const session = internal.public;
-    const pending = internal.pendingActions.get(approvalId);
-    if (!pending) {
-      if (session.status !== "waiting_approval") {
-        throw new ServerError(409, "COPILOT_NOT_WAITING", `Session ${sessionId} is not waiting for approval`);
-      }
-      throw new ServerError(404, "COPILOT_APPROVAL_NOT_FOUND", `Unknown approval ${approvalId}`);
-    }
-
-    internal.pendingActions.delete(approvalId);
-    session.pendingApprovals = session.pendingApprovals.filter((entry) => entry.id !== approvalId);
-    pending.approval.status = approved ? "approved" : "denied";
-    pending.approval.resolvedAt = Date.now();
-    if (reason) pending.approval.decisionReason = reason;
-    internal.touch();
-    internal.emit({
-      type: "approval.resolved",
-      sessionId,
-      approvalId,
-      approved,
-      ...(reason ? { reason } : {}),
-      timestamp: Date.now(),
-    });
-
-    if (!approved) {
-      if (pending.kind === "approval") {
-        internal.setStatus("running");
-        pending.settle?.(false);
-        return cloneSession(session);
-      }
-      internal.completeAssistant(
-        reason ? `Approval denied: ${reason}` : "Approval denied. No files changed.",
-      );
-      return cloneSession(session);
-    }
-
-    internal.setStatus("running");
-    if (pending.kind === "approval") {
-      pending.settle?.(true);
-      return cloneSession(session);
-    }
-    try {
-      internal.emit({
-        type: "tool.start",
-        sessionId,
-        toolCallId: newId("tool"),
-        toolName: pending.approval.toolName,
-        input: pending.approval.input,
-        timestamp: Date.now(),
-      });
-      if (!pending.run) {
-        internal.completeAssistant(`Approval for ${pending.approval.toolName} has no executor.`);
-        return cloneSession(session);
-      }
-      const resultText = await pending.run();
-      internal.emit({
-        type: "tool.end",
-        sessionId,
-        toolCallId: newId("tool"),
-        toolName: pending.approval.toolName,
-        outputSummary: resultText.slice(0, 500),
-        isError: false,
-        timestamp: Date.now(),
-      });
-      internal.completeAssistant(resultText);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      internal.emit({
-        type: "tool.end",
-        sessionId,
-        toolCallId: newId("tool"),
-        toolName: pending.approval.toolName,
-        outputSummary: message,
-        isError: true,
-        timestamp: Date.now(),
-      });
-      if (!internal.abortRequested) internal.failSession(error);
-    }
-    return cloneSession(session);
+    const owner = [...this.sessions.values()].find((candidate) => candidate.pendingActions.has(approvalId));
+    return resolveApproval(this.require(sessionId), approvalId, approved, reason, (id) =>
+      owner?.pendingActions.has(id) ? owner : undefined,
+    );
   }
 
   abort(sessionId: string): CopilotSession {
-    const internal = this.require(sessionId);
-    internal.abortRequested = true;
-    for (const pending of internal.pendingActions.values()) {
-      pending.approval.status = "denied";
-      pending.approval.decisionReason = "aborted";
-      pending.approval.resolvedAt = Date.now();
-      pending.settle?.(false);
-      internal.emit({
-        type: "approval.resolved",
-        sessionId,
-        approvalId: pending.approval.id,
-        approved: false,
-        reason: "aborted",
-        timestamp: Date.now(),
-      });
-    }
-    internal.pendingActions.clear();
-    internal.public.pendingApprovals = [];
-    void Promise.resolve(internal.piHandle?.abort()).catch((abortError: unknown) =>
-      ignoreExpectedError(abortError),
-    );
-    internal.setStatus("aborted");
-    internal.emit({
-      type: "session.done",
-      sessionId,
-      status: "aborted",
-      timestamp: Date.now(),
-    });
-    return cloneSession(internal.public);
+    return abortSession(this.require(sessionId));
   }
 
-  delete(sessionId: string): boolean {
+  async delete(sessionId: string): Promise<boolean> {
     const internal = this.sessions.get(sessionId);
     if (!internal) return false;
     for (const pending of internal.pendingActions.values()) pending.settle?.(false);
     internal.pendingActions.clear();
+    await Promise.resolve(internal.piHandle?.abort()).catch(ignoreExpectedError);
     internal.piHandle?.dispose();
+    internal.piHandle = undefined;
+    this.clearSaveTimer(sessionId);
     this.sessions.delete(sessionId);
+    this.meta.delete(sessionId);
+    if (this.activeSessionId === sessionId) {
+      this.activeSessionId = undefined;
+      await this.store?.setPrefs({}).catch(ignoreExpectedError);
+    }
+    if (this.store) await this.store.softDelete(sessionId);
     return true;
   }
 
   async close(): Promise<void> {
+    this.unsubscribeEvents();
     for (const internal of this.sessions.values()) {
       for (const pending of internal.pendingActions.values()) pending.settle?.(false);
       internal.pendingActions.clear();
+      if (internal.public.status === "running" || internal.public.status === "waiting_approval") {
+        await Promise.resolve(internal.piHandle?.abort()).catch(ignoreExpectedError);
+        internal.public.status = "aborted";
+        internal.public.lastError = "Server shut down before the turn completed.";
+      }
+      this.piRunner.syncSessionFile(internal);
+      await this.saveSession(internal.public.id).catch(ignoreExpectedError);
       internal.piHandle?.dispose();
+      internal.piHandle = undefined;
     }
+    for (const timer of this.saveTimers.values()) clearTimeout(timer);
+    this.saveTimers.clear();
     this.sessions.clear();
+    this.meta.clear();
+    this.activeSessionId = undefined;
     await this.piFactory?.close?.();
+  }
+
+  private metaFor(sessionId: string): CopilotSessionMeta {
+    assertCopilotSessionId(sessionId);
+    let meta = this.meta.get(sessionId);
+    if (!meta) {
+      meta = defaultCopilotMeta();
+      this.meta.set(sessionId, meta);
+    }
+    return meta;
   }
 
   private require(sessionId: string): InternalSession {
@@ -296,171 +396,47 @@ export class CopilotManager {
     return session;
   }
 
-  private async runMock(
-    internal: InternalSession,
-    content: string,
-  ): Promise<{ kind: "text"; text: string } | { kind: "approval"; approval: CopilotApprovalRequest }> {
-    const applyMatch = /^\s*\/(?:apply|confirm)\s+(\S+)/i.exec(content);
-    if (applyMatch?.[1]) {
-      const planId = applyMatch[1];
-      const approval: CopilotApprovalRequest = {
-        id: newId("apr"),
-        toolName: "apply_plan",
-        reason: `Apply staged plan ${planId} through fs-guard`,
-        input: { planId },
-        createdAt: Date.now(),
-        status: "pending",
-      };
-      const pending: PendingAction = {
-        approval,
-        kind: "execute",
-        run: async () => {
-          if (!this.applyPlan) {
-            return `Plan ${planId} was approved, but no plan executor is attached to this server.`;
-          }
-          const result = await this.applyPlan(planId);
-          return `Applied ${result.applied.length} file(s), failed ${result.failed.length}, skipped ${result.skipped.length}.`;
-        },
-      };
-      internal.pendingActions.set(approval.id, pending);
-      internal.public.pendingApprovals.push(approval);
-      internal.touch();
-      internal.emit({
-        type: "approval.requested",
-        sessionId: internal.public.id,
-        approval,
-        timestamp: Date.now(),
-      });
-      internal.streamText("Waiting for approval to apply the staged plan.");
-      return { kind: "approval", approval };
-    }
-
-    const runtime = this.getRuntime();
-    const snapshot = await runtime.context.snapshot({ maxReviewItems: 5, maxCorrections: 5 });
-    const reply = [
-      "PiFileVault mock copilot is connected.",
-      `Sandbox: ${snapshot.sandboxRoot}`,
-      `Workspace: ${snapshot.counts.workspaceFiles} file(s) across ${snapshot.counts.workspaceDirectories} folder(s).`,
-      `Review backlog: ${snapshot.counts.reviewPending} pending transaction(s).`,
-      `Indexed files: ${snapshot.counts.indexedFiles}.`,
-      "",
-      `You said: ${content}`,
-      "",
-      "Use /apply <planId> to request an approval-gated plan execution.",
-    ].join("\n");
-    internal.streamText(reply);
-    return { kind: "text", text: reply };
+  private scheduleSave(sessionId: string): void {
+    if (!this.store) return;
+    this.clearSaveTimer(sessionId);
+    const timer = setTimeout(() => {
+      this.saveTimers.delete(sessionId);
+      void this.saveSession(sessionId).catch(ignoreExpectedError);
+    }, 500);
+    timer.unref();
+    this.saveTimers.set(sessionId, timer);
   }
 
-  private async runPi(
-    internal: InternalSession,
-    content: string,
-  ): Promise<{ waitingApproval: boolean; text: string }> {
-    const runtime = this.getRuntime();
-    if (!internal.piHandle) {
-      const factory = this.getPiFactory();
-      const snapshot = await runtime.context.snapshot({ maxReviewItems: 8, maxCorrections: 8 });
-      const workspace = path.join(
-        runtime.config.agent.sandbox.root,
-        runtime.config.agent.sandbox.workspaceDir,
-      );
-      const systemPrompt = [
-        runtime.context.renderSystemPrompt(snapshot, { maxChars: 20_000 }),
-        "",
-        "You are the PiFileVault L3 Web Copilot. Use the PiFileVault tools to search the index, preview batches, resolve _Review items, evolve rules, and inspect caches. Skills under extensions/skills are loaded and may be invoked by name.",
-        "Every mutating tool asks the user for approval in the web UI. Wait for the tool result; never claim a file changed or a rule was promoted unless the tool result says so.",
-      ].join("\n");
-      internal.piHandle = await factory({
-        roots: [workspace],
-        tools: false,
-        customTools: toPiToolDefinitions(this.l3Tools, {
-          cwd: runtime.config.repoRoot,
-          confirm: (toolName, title, message) =>
-            this.requestApproval(internal, toolName, `${title}\n\n${message}`, {
-              title,
-              message,
-            }),
-        }),
-        systemPrompt,
-      });
-      internal.piHandle.subscribe((event) => internal.handlePiEvent(event));
-    }
-    const approval = new Promise<"approval">((resolve) => {
-      internal.approvalSignal = () => resolve("approval");
-    });
-    const prompt = internal.piHandle.prompt(content, []);
-    let winner: "done" | "approval";
-    try {
-      winner = await Promise.race([prompt.then(() => "done" as const), approval]);
-    } finally {
-      internal.approvalSignal = undefined;
-    }
-    if (winner === "approval" || internal.pendingActions.size > 0) {
-      void this.finishPiRun(internal, prompt);
-      return { waitingApproval: true, text: internal.currentAssistant().content };
-    }
-    if (internal.abortRequested) {
-      return { waitingApproval: false, text: internal.currentAssistant().content };
-    }
-    const final = internal.currentAssistant();
-    if (!final.content) {
-      const fallback = "pi returned no assistant text.";
-      internal.streamText(fallback);
-      return { waitingApproval: false, text: fallback };
-    }
-    return { waitingApproval: false, text: final.content };
+  private clearSaveTimer(sessionId: string): void {
+    const timer = this.saveTimers.get(sessionId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.saveTimers.delete(sessionId);
   }
 
-  /** Completes an L3 run that resumed after one or more approvals. */
-  private async finishPiRun(internal: InternalSession, prompt: Promise<void>): Promise<void> {
-    try {
-      await prompt;
-      if (internal.abortRequested) return;
-      const final = internal.currentAssistant();
-      const text = final.content || "pi returned no assistant text.";
-      if (!final.content) internal.streamText(text);
-      internal.completeAssistant(text);
-    } catch (error) {
-      if (!internal.abortRequested) internal.failSession(error);
+  private async saveSession(sessionId: string): Promise<void> {
+    const internal = this.sessions.get(sessionId);
+    if (!internal || !this.store) return;
+    this.clearSaveTimer(sessionId);
+    await this.store.save(internal.public, this.metaFor(sessionId));
+  }
+
+  private evictIdleHandles(reserve = 0): void {
+    const limit = Math.max(0, 3 - reserve);
+    const live = [...this.sessions.values()].filter((internal) => internal.piHandle);
+    if (live.length <= limit) return;
+    const idle = live
+      .filter(
+        (internal) => internal.public.status !== "running" && internal.public.status !== "waiting_approval",
+      )
+      .sort((left, right) => left.public.updatedAt - right.public.updatedAt);
+    let count = live.length;
+    for (const candidate of idle) {
+      if (count <= limit) break;
+      candidate.piHandle?.dispose();
+      candidate.piHandle = undefined;
+      count -= 1;
     }
-  }
-
-  private requestApproval(
-    internal: InternalSession,
-    toolName: string,
-    reason: string,
-    input: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (internal.abortRequested) return Promise.resolve(false);
-    const approval: CopilotApprovalRequest = {
-      id: newId("apr"),
-      toolName,
-      reason,
-      input,
-      createdAt: Date.now(),
-      status: "pending",
-    };
-    return new Promise<boolean>((resolve) => {
-      const pending: PendingAction = { approval, kind: "approval", settle: resolve };
-      internal.pendingActions.set(approval.id, pending);
-      internal.public.pendingApprovals.push(approval);
-      internal.touch();
-      internal.setStatus("waiting_approval");
-      internal.emit({
-        type: "approval.requested",
-        sessionId: internal.public.id,
-        approval,
-        timestamp: Date.now(),
-      });
-      const signal = internal.approvalSignal;
-      internal.approvalSignal = undefined;
-      signal?.();
-    });
-  }
-
-  /** Re-scan skill roots; new Copilot sessions see scaffolded skills. */
-  async reloadSkills(): Promise<void> {
-    await this.piFactory?.reload?.();
   }
 
   private getPiFactory(): ReturnType<typeof createPiSdkSessionFactory> {
@@ -468,6 +444,7 @@ export class CopilotManager {
       const runtime = this.getRuntime();
       this.piFactory = this.piSessionFactory(runtime.config.agent.router.pi, runtime.config.repoRoot, {
         skillRoots: this.skillRoots,
+        configDir: runtime.config.configDir,
       });
     }
     return this.piFactory;
