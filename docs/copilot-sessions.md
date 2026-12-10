@@ -49,6 +49,12 @@ server restart: running/waiting_approval -> aborted
 
 TUI 只额外注册 `/clear` 和 `/pifv-help`；`/new`、`/resume`、`/compact`、`/name`、`/export` 由 pi 内置命令负责。TUI 通过 `--session-dir data/copilot/transcripts` 与 Web 共享 transcript 目录。
 
+## 列表与摘要
+
+`GET /api/v1/copilot/sessions` 的 `items` 和 `PATCH /api/v1/copilot/sessions/{id}` 返回 `CopilotSessionSummary`：保留完整 `CopilotSession` 字段（含 `messages`），并增加 `pinned`、`archived`、`titleSource`、`origin`、`messageCount`、`lastMessagePreview`。`lastMessagePreview` 取最后一条非空消息，折叠空白后截断到 160 字符；`messages` 仍然返回，旧客户端无需改动。列表按 `pinned` 优先、`updatedAt` 降序返回。
+
+`GET /api/v1/copilot/state` 返回 `{ activeSessionId? }`；`PUT` 接受 `{ activeSessionId: string | null }`，`null` 清空活动指针。Web 控制台启动时以该接口为准，`localStorage` 只在请求失败时作为回退。
+
 ## HTTP 示例
 
 ```powershell

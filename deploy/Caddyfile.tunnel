@@ -1,0 +1,24 @@
+# cloudflared variant of Caddyfile.
+#
+# cloudflared terminates TLS at the Cloudflare edge and connects to this
+# listener over loopback, so Caddy never asks Let's Encrypt for a certificate
+# and never needs port 80/443 on the host.
+:8080 {
+	handle /api/* {
+		reverse_proxy pifv:4317 {
+			# SSE: never buffer event frames; the backend sends a heartbeat every 15s.
+			flush_interval -1
+			# The API rejects non-loopback Host headers, so rewrite it here.
+			header_up Host 127.0.0.1:4317
+			# Inject the bearer token here; the browser never receives it.
+			header_up Authorization "Bearer {$PIFV_API_TOKEN}"
+		}
+	}
+
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		encode zstd gzip
+		file_server
+	}
+}

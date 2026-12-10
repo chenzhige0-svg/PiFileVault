@@ -14,6 +14,7 @@ import { watch } from "chokidar";
 
 import { describeEntry, type SourceAdapter } from "./adapters/index.js";
 import { sourceWatchSignature } from "./signature.js";
+import { SourceFailureTracker, type WatcherSourceFailure } from "./source-failures.js";
 import { waitForDirStable, waitForStable } from "./stability.js";
 
 export interface WatcherSource {
@@ -35,10 +36,10 @@ export interface StartWatcherOptions {
    */
   stabilityConcurrency?: number;
   /**
-   * Emit existing files when the watcher starts. Defaults to true so restarting
-   * `pifv watch` catches up on files dropped while it was offline.
+   * How often failed source roots are retried (for example a removable disk or
+   * OneDrive that mounts later). Defaults to 60 seconds; timers are unref'd.
    */
-  emitInitial?: boolean;
+  sourceRetryIntervalMs?: number;
   onEvent: (event: FileEvent) => Promise<void> | void;
   onError?: (error: Error, context: string) => void;
   checkLocked?: (filePath: string) => Promise<boolean | null>;
@@ -47,6 +48,12 @@ export interface StartWatcherOptions {
 export interface WatcherHandle {
   close: () => Promise<void>;
   watchedRoots: string[];
+  /** Resolves once every initially mounted source finished its first scan. */
+  ready: Promise<void>;
+  /** Enabled sources whose watcher is currently mounted. */
+  readonly activeSourceIds: string[];
+  /** Enabled sources that failed to mount and are retried in the background. */
+  readonly failedSources: readonly WatcherSourceFailure[];
   /** Hot-reloads watched source roots without stopping the running watcher. */
   updateSources: (sources: WatcherSource[]) => Promise<{ added: string[]; removed: string[] }>;
 }
@@ -68,6 +75,7 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
     sourceId: string;
     root: string;
     signature: string;
+    ready: Promise<void>;
     close: () => Promise<void>;
   }
   const activeWatchers = new Map<string, MountedWatcher>();
@@ -81,10 +89,12 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
     1,
     Math.min(16, options.stabilityConcurrency ?? Math.max(4, concurrency * 2)),
   );
-  const emitInitial = options.emitInitial ?? true;
+  const failures = new SourceFailureTracker();
+  let latestSources = options.sources;
   let processActive = 0;
   let stabilityActive = 0;
   let closing = false;
+  let retrying = false;
 
   const notifyIdle = (): void => {
     if (
@@ -152,10 +162,7 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
     });
   };
 
-  const mountSource = async (
-    { source, adapter }: WatcherSource,
-    initialScan: boolean,
-  ): Promise<MountedWatcher> => {
+  const mountSource = async ({ source, adapter }: WatcherSource): Promise<MountedWatcher> => {
     const root = path.resolve(source.root);
     try {
       const info = await stat(root);
@@ -169,7 +176,7 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
     const watchDirectories = source.kind === "l1" && source.strategy === "move";
     let sourceClosed = false;
     const watcher = watch(root, {
-      ignoreInitial: !initialScan,
+      ignoreInitial: source.initialScan !== "catch-up",
       persistent: true,
       followSymlinks: false,
       depth: source.maxDepth,
@@ -185,6 +192,14 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
         if (!isInsideRoot(root, absolute)) return false;
         return adapter.shouldIgnoreDirectory(absolute);
       },
+    });
+
+    let resolveReady: (() => void) | undefined;
+    const ready = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+    watcher.once("ready", () => {
+      resolveReady?.();
     });
 
     const handleFile = (filePath: string): void => {
@@ -451,22 +466,75 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
       sourceId: source.id,
       root,
       signature: sourceWatchSignature(source),
+      ready,
       close: async () => {
         sourceClosed = true;
+        resolveReady?.();
         await watcher.close();
       },
     };
   };
 
-  for (const entry of options.sources) {
+  const mountTracked = async (entry: WatcherSource): Promise<MountedWatcher | undefined> => {
+    try {
+      const mounted = await mountSource(entry);
+      activeWatchers.set(mounted.sourceId, mounted);
+      failures.clear(mounted.sourceId);
+      return mounted;
+    } catch (error) {
+      const failure: WatcherSourceFailure = {
+        sourceId: entry.source.id,
+        root: path.resolve(entry.source.root),
+        message: asError(error).message,
+      };
+      failures.record(failure);
+      options.onError?.(asError(error), `mount:${entry.source.id}`);
+      return undefined;
+    }
+  };
+
+  for (const entry of latestSources) {
     if (!entry.source.enabled) continue;
-    const mounted = await mountSource(entry, emitInitial);
-    activeWatchers.set(entry.source.id, mounted);
+    await mountTracked(entry);
   }
+  if (activeWatchers.size === 0 && failures.size > 0) {
+    throw failures.toError();
+  }
+
+  const retryFailedSources = async (): Promise<void> => {
+    if (closing || retrying) return;
+    const failedIds = new Set(failures.list().map((failure) => failure.sourceId));
+    if (failedIds.size === 0) return;
+    retrying = true;
+    try {
+      for (const entry of latestSources) {
+        if (!entry.source.enabled || !failedIds.has(entry.source.id)) continue;
+        if (activeWatchers.has(entry.source.id)) continue;
+        await mountTracked(entry);
+      }
+    } finally {
+      retrying = false;
+    }
+  };
+  const retryTimer = setInterval(
+    () => {
+      void retryFailedSources();
+    },
+    Math.max(1_000, options.sourceRetryIntervalMs ?? 60_000),
+  );
+  retryTimer.unref();
 
   const handle: WatcherHandle = {
     watchedRoots: [...activeWatchers.values()].map((entry) => entry.root),
+    ready: Promise.all([...activeWatchers.values()].map((entry) => entry.ready)).then(() => undefined),
+    get activeSourceIds(): string[] {
+      return [...activeWatchers.keys()];
+    },
+    get failedSources(): readonly WatcherSourceFailure[] {
+      return failures.list();
+    },
     updateSources: async (nextSources) => {
+      latestSources = nextSources;
       const nextById = new Map<string, WatcherSource>();
       for (const entry of nextSources) {
         if (entry.source.enabled) nextById.set(entry.source.id, entry);
@@ -479,19 +547,15 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
         if (!nextEntry || sourceWatchSignature(nextEntry.source) !== existing.signature) {
           await existing.close();
           activeWatchers.delete(sourceId);
+          failures.clear(sourceId);
           removed.push(existing.root);
         }
       }
 
-      for (const [sourceId, entry] of nextById.entries()) {
-        if (activeWatchers.has(sourceId)) continue;
-        try {
-          const mounted = await mountSource(entry, true);
-          activeWatchers.set(sourceId, mounted);
-          added.push(mounted.root);
-        } catch (error) {
-          options.onError?.(asError(error), `reload-watcher:${sourceId}`);
-        }
+      for (const entry of nextById.values()) {
+        if (activeWatchers.has(entry.source.id)) continue;
+        const mounted = await mountTracked(entry);
+        if (mounted) added.push(mounted.root);
       }
 
       handle.watchedRoots = [...activeWatchers.values()].map((entry) => entry.root);
@@ -499,13 +563,14 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
     },
     close: async () => {
       closing = true;
+      clearInterval(retryTimer);
       abort.abort();
       await Promise.all([...activeWatchers.values()].map((entry) => entry.close()));
       activeWatchers.clear();
       handle.watchedRoots = [];
       // Do not hold Ctrl+C hostage to a long backlog. Queued-but-not-started
-      // files are rediscovered by `ignoreInitial: false` on the next start;
-      // already-running work is allowed to finish before the runtime closes.
+      // files are rediscovered by each source's initialScan policy on the next
+      // start; already-running work is allowed to finish before the runtime closes.
       processQueue.length = 0;
       stabilityQueue.length = 0;
       await waitForIdle();
@@ -513,90 +578,4 @@ export async function startWatcher(options: StartWatcherOptions): Promise<Watche
   };
 
   return handle;
-}
-
-export interface VaultActivityWatcherOptions {
-  roots: string[];
-  debounceMs?: number;
-  onActivity: (paths: string[]) => Promise<void> | void;
-  onError?: (error: Error) => void;
-}
-
-/**
- * Lightweight debounced watcher for Workspace / `_Review` (and config directory)
- * changes, enabling Explorer drag-and-drop reconciliation and idle hot-reload.
- */
-export async function startActivityWatcher(
-  options: VaultActivityWatcherOptions,
-): Promise<{ close: () => Promise<void> }> {
-  const existingRoots: string[] = [];
-  for (const candidate of options.roots) {
-    try {
-      const info = await stat(path.resolve(candidate));
-      if (info.isDirectory()) existingRoots.push(path.resolve(candidate));
-    } catch (statError) {
-      // Directory may not exist yet at startup
-      ignoreExpectedError(statError);
-    }
-  }
-  if (existingRoots.length === 0) {
-    return { close: () => Promise.resolve() };
-  }
-
-  const debounceMs = Math.max(100, options.debounceMs ?? 600);
-  const pending = new Set<string>();
-  let timer: NodeJS.Timeout | undefined;
-  let closed = false;
-  let flushRunning = false;
-
-  const flush = async (): Promise<void> => {
-    if (closed || flushRunning || pending.size === 0) return;
-    const batch = [...pending];
-    pending.clear();
-    flushRunning = true;
-    try {
-      await options.onActivity(batch);
-    } catch (error) {
-      options.onError?.(asError(error));
-    } finally {
-      flushRunning = false;
-      if (!closed && pending.size > 0) {
-        timer = setTimeout(() => {
-          void flush();
-        }, debounceMs);
-        timer.unref();
-      }
-    }
-  };
-
-  const schedule = (rawPath: string): void => {
-    if (closed) return;
-    pending.add(path.resolve(rawPath));
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      void flush();
-    }, debounceMs);
-    timer.unref();
-  };
-
-  const watcher = watch(existingRoots, {
-    ignoreInitial: true,
-    persistent: true,
-    followSymlinks: false,
-    awaitWriteFinish: false,
-  });
-  watcher.on("add", schedule);
-  watcher.on("change", schedule);
-  watcher.on("unlink", schedule);
-  watcher.on("error", (error) => {
-    options.onError?.(asError(error));
-  });
-
-  return {
-    close: async () => {
-      closed = true;
-      if (timer) clearTimeout(timer);
-      await watcher.close();
-    },
-  };
 }

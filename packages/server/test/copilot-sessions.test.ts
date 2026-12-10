@@ -249,6 +249,50 @@ describe("Copilot session repository", () => {
     }
   });
 
+  it("returns repository metadata from list and patch without dropping session fields", async () => {
+    const fixture = await createServerFixture();
+    try {
+      const created = await createSession(fixture, { title: "Metadata session" });
+      const sessionId = jsonStr(created, "id");
+      await sendMessage(fixture, sessionId, "summarize this for the rail");
+
+      const list = await jsonData(await fixture.authed("/api/v1/copilot/sessions"));
+      const item = jsonArr(list, "items").find((entry) => jsonStr(entry, "id") === sessionId);
+      expect(item).toBeDefined();
+      if (!item) throw new Error("session missing from list");
+      expect(item.pinned).toBe(false);
+      expect(item.archived).toBe(false);
+      expect(item.titleSource).toBe("user");
+      expect(item.origin).toBe("web");
+      expect(item.messageCount).toBe(2);
+      const listedMessages = jsonArr(item, "messages");
+      expect(listedMessages).toHaveLength(2);
+      const lastContent = jsonStr(listedMessages[listedMessages.length - 1] ?? {}, "content");
+      expect(jsonStr(item, "lastMessagePreview")).toBe(lastContent.replace(/\s+/g, " ").trim().slice(0, 160));
+
+      const patched = await fixture.authed(`/api/v1/copilot/sessions/${sessionId}`, {
+        method: "PATCH",
+        headers: HEADERS,
+        body: JSON.stringify({ title: "Renamed metadata", pinned: true, archived: true }),
+      });
+      expect(patched.status).toBe(200);
+      const summary = await jsonData(patched);
+      expect(jsonStr(summary, "title")).toBe("Renamed metadata");
+      expect(summary.pinned).toBe(true);
+      expect(summary.archived).toBe(true);
+      expect(summary.titleSource).toBe("user");
+      expect(summary.origin).toBe("web");
+      expect(summary.messageCount).toBe(2);
+      expect(jsonArr(summary, "messages")).toHaveLength(2);
+
+      const after = await jsonData(await fixture.authed(`/api/v1/copilot/sessions/${sessionId}`));
+      expect(jsonStr(after, "title")).toBe("Renamed metadata");
+      expect(jsonArr(after, "messages")).toHaveLength(2);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it("filters and paginates sessions by query, pin and archive", async () => {
     const fixture = await createServerFixture();
     try {
@@ -266,6 +310,9 @@ describe("Copilot session repository", () => {
         headers: HEADERS,
         body: JSON.stringify({ archived: true }),
       });
+
+      const all = await jsonData(await fixture.authed("/api/v1/copilot/sessions"));
+      expect(jsonStr(jsonArr(all, "items")[0] ?? {}, "id")).toBe(pinnedId);
 
       const pinnedList = await jsonData(await fixture.authed("/api/v1/copilot/sessions?pinned=true"));
       expect(jsonArr(pinnedList, "items").map((item) => jsonStr(item, "id"))).toEqual([pinnedId]);

@@ -1,0 +1,61 @@
+name: pifv-demo
+
+services:
+  pifv:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: pifv-demo:local
+    env_file: .env
+    expose:
+      - "4317"
+    volumes:
+      - pifv-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          fetch("http://127.0.0.1:4317/api/v1/health")
+            .then(async (response) => {
+              const body = await response.json();
+              process.exit(response.ok && body.data?.status === "ok" ? 0 : 1);
+            })
+            .catch(() => process.exit(1));
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - demo
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      pifv:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?DEMO_DOMAIN must be set in deploy/.env}
+      PIFV_API_TOKEN: ${PIFV_API_TOKEN:?PIFV_API_TOKEN must be set in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web-dist:/srv/web:ro
+      # Bind mounts, not named volumes: `reset.sh` runs `docker compose down -v`
+      # to drop pifv-data, and that must not discard the ACME certificate cache.
+      - ./runtime/caddy-data:/data
+      - ./runtime/caddy-config:/config
+    restart: unless-stopped
+    networks:
+      - demo
+
+volumes:
+  pifv-data:
+
+networks:
+  demo:
+    driver: bridge

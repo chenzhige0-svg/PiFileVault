@@ -58,6 +58,10 @@ export const SourcePolicyShape = z
     root: z.string().min(1).describe("Watched directory root path"),
     strategy: SourceStrategySchema.optional().describe("Handling strategy; defaults to adapter preset"),
     enabled: z.boolean().default(true).describe("Whether watch/scan/default audit include this source"),
+    initialScan: z
+      .enum(["catch-up", "new-only"])
+      .default("catch-up")
+      .describe("catch-up emits existing entries on mount; new-only starts from post-mount changes"),
     role: SourceRoleSchema.optional().describe("asset, cache, or mixed classification role"),
     lifecycle: SourceLifecyclePolicySchema.optional().describe("Archival age settings for lifecycle-archive"),
     cacheGovernance: SourceCacheGovernanceSchema.optional().describe("Per-source override; agent units"),

@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+data
+.git
+.gitignore
+deploy/web-dist
+deploy/runtime
+*.tsbuildinfo
+**/*.tsbuildinfo
+.ruff_cache
+**/__pycache__
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example

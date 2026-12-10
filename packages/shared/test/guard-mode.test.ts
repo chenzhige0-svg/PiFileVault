@@ -12,8 +12,8 @@ describe("guard modes", () => {
     expect(isGuardMode("")).toBe(false);
   });
 
-  it("defaults to safe when nothing is set", () => {
-    expect(resolveGuardMode({})).toBe("safe");
+  it("defaults to dev when nothing is set", () => {
+    expect(resolveGuardMode({})).toBe("dev");
   });
 
   it("prefers PIFV_GUARD_MODE over the legacy PIFV_GUARD_STRICT flag", () => {

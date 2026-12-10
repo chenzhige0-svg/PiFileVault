@@ -39,6 +39,23 @@ export const CopilotSessionSchema = z.object({
   lastError: z.string().optional(),
 });
 
+export const CopilotSessionTitleSourceSchema = z.enum(["auto", "user"]);
+export const CopilotSessionOriginSchema = z.enum(["web", "tui"]);
+
+/**
+ * List and management projection. It keeps every `CopilotSession` field so
+ * older clients keep working, then adds the repository metadata the session
+ * rail needs.
+ */
+export const CopilotSessionSummarySchema = CopilotSessionSchema.extend({
+  pinned: z.boolean(),
+  archived: z.boolean(),
+  titleSource: CopilotSessionTitleSourceSchema,
+  origin: CopilotSessionOriginSchema,
+  messageCount: z.number().int().min(0),
+  lastMessagePreview: z.string().max(160).optional(),
+});
+
 export const CreateCopilotSessionRequestSchema = z
   .object({
     title: z.string().min(1).max(200).optional(),
@@ -121,7 +138,7 @@ export const CopilotSessionsQuerySchema = z.object({
 });
 
 export const CopilotSessionsResponseSchema = z.object({
-  items: z.array(CopilotSessionSchema),
+  items: z.array(CopilotSessionSummarySchema),
   total: z.number().int().min(0),
 });
 
@@ -147,6 +164,9 @@ export type CopilotDriver = z.infer<typeof CopilotDriverSchema>;
 export type CopilotMessage = z.infer<typeof CopilotMessageSchema>;
 export type CopilotMessageResponse = z.infer<typeof CopilotMessageResponseSchema>;
 export type CopilotSession = z.infer<typeof CopilotSessionSchema>;
+export type CopilotSessionSummary = z.infer<typeof CopilotSessionSummarySchema>;
+export type CopilotSessionTitleSource = z.infer<typeof CopilotSessionTitleSourceSchema>;
+export type CopilotSessionOrigin = z.infer<typeof CopilotSessionOriginSchema>;
 export type CopilotDeleteSessionResponse = z.infer<typeof CopilotDeleteSessionResponseSchema>;
 export type CreateCopilotSessionRequest = z.infer<typeof CreateCopilotSessionRequestSchema>;
 export type CopilotMessageRequest = z.infer<typeof CopilotMessageRequestSchema>;

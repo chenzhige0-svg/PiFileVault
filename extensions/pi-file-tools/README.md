@@ -24,7 +24,7 @@ PiFileVault L3 interactive `pi` extension exposing safe read, dry-run staging, h
 
 ## Guard modes
 
-`pifv copilot` starts in `safe` mode. The mode is resolved once at process start from `PIFV_GUARD_MODE`; `/reload` does not change it. `PIFV_GUARD_MODE` wins over the legacy `PIFV_GUARD_STRICT` flag, and `PIFV_GUARD_STRICT=0` maps only to `dev`.
+`pifv copilot` starts in `dev` mode by default; pass `--mode safe` or `--mode unrestricted` to change it. The mode is resolved once at process start from `PIFV_GUARD_MODE`; `/reload` does not change it. `PIFV_GUARD_MODE` wins over the legacy `PIFV_GUARD_STRICT` flag, and `PIFV_GUARD_STRICT=0` maps only to `dev`.
 
 - `safe`: native `write`/`edit` stay inside `extensions/skills`, `extensions/user-workflows`, `config/rules.proposed.yaml` and `config/taxonomy.md`; other shell commands ask for confirmation; vault, source roots, personal folders, protected files and `.env` stay blocked.
 - `dev`: the old `PIFV_GUARD_STRICT=0` behavior. The whole repository is editable and non-allowlisted shell commands run without confirmation; vault, sources, personal folders and protected files stay blocked.

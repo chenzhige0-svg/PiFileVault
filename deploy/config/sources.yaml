@@ -1,0 +1,19 @@
+# One enabled L1 inbox for the review demo. Files placed in /data/source are
+# moved into the sandbox; undo returns them to this directory.
+sources:
+  - id: demo-inbox
+    kind: l1
+    enabled: true
+    adapter: generic-download
+    root: /data/source
+    strategy: move
+    role: asset
+    maxDepth: 0
+    ignoreExtensions:
+      - .crdownload
+      - .part
+      - .tmp
+    ignoreNamePatterns:
+      - '^~\\$'
+      - '^\\.DS_Store$'
+      - '^Thumbs\\.db$'

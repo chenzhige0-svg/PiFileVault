@@ -1,9 +1,18 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
+import { resolveApiToken } from "@pifv/shared";
 import type { StreamTicketScopeSchema } from "@pifv/api-contract";
 import type { z } from "zod";
 
 type StreamTicketScope = z.infer<typeof StreamTicketScopeSchema>;
+
+export interface AuthServiceOptions {
+  token?: string;
+  required?: boolean;
+  now?: () => number;
+  /** Enables token reuse across restarts via data/runtime/api-token. */
+  databasePath?: string;
+}
 
 export interface StreamTicketRecord {
   ticket: string;
@@ -40,10 +49,25 @@ export class AuthService {
   private readonly tickets = new Map<string, StreamTicketRecord>();
   private readonly now: () => number;
 
-  constructor(options: { token?: string; required?: boolean; now?: () => number } = {}) {
-    this.token = options.token ?? randomBytes(32).toString("hex");
+  constructor(options: AuthServiceOptions = {}) {
+    const configured = options.token?.trim();
+    this.token = configured ? configured : randomBytes(32).toString("hex");
     this.required = options.required ?? true;
     this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Prefer an explicit token, then the environment, then the persisted token
+   * file, and finally generate one on first run. Keeping the file stable is
+   * what stops every restart from invalidating browser tabs.
+   */
+  static async create(options: AuthServiceOptions = {}): Promise<AuthService> {
+    const configured = options.token?.trim();
+    const required = options.required ?? true;
+    if (!required || configured || !options.databasePath) return new AuthService(options);
+
+    const resolved = await resolveApiToken({ databasePath: options.databasePath });
+    return new AuthService({ ...options, token: resolved.token });
   }
 
   verifyBearer(header: string | null | undefined): boolean {

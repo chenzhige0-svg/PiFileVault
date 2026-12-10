@@ -29,6 +29,7 @@ describe("watcher source signature", () => {
     const signature = sourceWatchSignature(base);
     const variants: Array<Partial<SourcePolicy>> = [
       { adapter: "third-party" },
+      { initialScan: "new-only" },
       { role: "cache" },
       { software: "WeChat" },
       { lifecycle: { minAgeDays: 1, archiveStrategy: "copy", archiveGrouping: "none" } },

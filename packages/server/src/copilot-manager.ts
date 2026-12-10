@@ -5,6 +5,7 @@ import type {
   CopilotMessageResponse,
   CopilotSession,
   CopilotSessionPatch,
+  CopilotSessionSummary,
 } from "@pifv/api-contract";
 import type { PipelineRuntime } from "@pifv/pipeline";
 import type { AnyL3ToolDefinition } from "@pifv/pi-file-tools";
@@ -23,6 +24,7 @@ import {
   CopilotSessionStore,
   assertCopilotSessionId,
   copilotMetaFromRecord,
+  copilotSessionSummary,
   defaultCopilotMeta,
   type CopilotSessionMeta,
 } from "./copilot-store.js";
@@ -144,7 +146,7 @@ export class CopilotManager {
     }
   }
 
-  list(options: CopilotListOptions = {}): { items: CopilotSession[]; total: number } {
+  list(options: CopilotListOptions = {}): { items: CopilotSessionSummary[]; total: number } {
     const limit = Math.max(1, Math.min(200, options.limit ?? 50));
     const offset = Math.max(0, options.offset ?? 0);
     const filtered = [...this.sessions.values()]
@@ -155,9 +157,15 @@ export class CopilotManager {
         if (options.q && !matchesSessionQuery(internal.public, options.q)) return false;
         return true;
       })
-      .sort((left, right) => right.public.updatedAt - left.public.updatedAt);
+      .sort((left, right) => {
+        const leftPinned = this.metaFor(left.public.id).pinned ? 1 : 0;
+        const rightPinned = this.metaFor(right.public.id).pinned ? 1 : 0;
+        return rightPinned - leftPinned || right.public.updatedAt - left.public.updatedAt;
+      });
     return {
-      items: filtered.slice(offset, offset + limit).map((internal) => cloneSession(internal.public)),
+      items: filtered
+        .slice(offset, offset + limit)
+        .map((internal) => copilotSessionSummary(internal.public, this.metaFor(internal.public.id))),
       total: filtered.length,
     };
   }
@@ -294,7 +302,7 @@ export class CopilotManager {
     return runCopilotCommand(this.commandService, sessionId, name, args, options);
   }
 
-  async patchSession(sessionId: string, patch: CopilotSessionPatch): Promise<CopilotSession> {
+  async patchSession(sessionId: string, patch: CopilotSessionPatch): Promise<CopilotSessionSummary> {
     const internal = this.require(sessionId);
     const meta = this.metaFor(sessionId);
     if (patch.title !== undefined) {
@@ -307,7 +315,7 @@ export class CopilotManager {
     if (patch.archived !== undefined) meta.archived = patch.archived;
     internal.touch();
     await this.saveSession(sessionId);
-    return cloneSession(internal.public);
+    return copilotSessionSummary(internal.public, meta);
   }
 
   async setActiveSession(sessionId: string | undefined): Promise<void> {

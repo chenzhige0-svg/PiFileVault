@@ -20,5 +20,6 @@ export * from "./managed-files.js";
 export * from "./source-proposals.js";
 export * from "./process-lock.js";
 export * from "./daemon-control.js";
+export * from "./auth-token.js";
 export * from "./reusable-contract.js";
 export * from "./guard-mode.js";

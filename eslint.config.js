@@ -7,6 +7,7 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "deploy/web-dist/**",
       "**/node_modules/**",
       "**/*.d.ts",
       "workers/**",

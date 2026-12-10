@@ -2,7 +2,14 @@ import type { FileEvent } from "@pifv/shared";
 import { DEFAULT_CACHE_PATROL, DEFAULT_LIFECYCLE_SWEEP } from "@pifv/shared";
 import type { PipelineRuntime } from "@pifv/pipeline";
 import { startSandboxMonitor, startWorkflowWorker, type SandboxMonitorHandle } from "@pifv/pipeline";
-import { createAdapter, startWatcher, type WatcherHandle, type WatcherSource } from "@pifv/watcher";
+import {
+  createAdapter,
+  SourceMountError,
+  startWatcher,
+  type WatcherHandle,
+  type WatcherSource,
+  type WatcherSourceFailure,
+} from "@pifv/watcher";
 import type { WatcherStatus } from "@pifv/api-contract";
 
 import { ServerError } from "./errors.js";
@@ -47,6 +54,7 @@ export class WatcherController {
   private detectedCount = 0;
   private lastEventAt?: number;
   private lastError?: string;
+  private mountFailures: WatcherSourceFailure[] = [];
   private dryRun = false;
   private draining = false;
 
@@ -64,6 +72,9 @@ export class WatcherController {
   status(): WatcherStatus {
     const runtime = this.getRuntime();
     const watcherConfig = runtime.config.agent.watcher;
+    const failedSources = (this.watcher?.failedSources ?? this.mountFailures).map((failure) => ({
+      ...failure,
+    }));
     return {
       running: this.running,
       ...(this.startedAt !== undefined ? { startedAt: this.startedAt } : {}),
@@ -75,7 +86,8 @@ export class WatcherController {
       ...(this.lastError ? { lastError: this.lastError } : {}),
       // Only report watched source ids while the watcher owns live adapters, so
       // a stopped watcher cannot claim a source is still being listened to.
-      sourceIds: this.watcher ? watchedSources(runtime).map((source) => source.source.id) : [],
+      sourceIds: this.watcher?.activeSourceIds ?? [],
+      failedSources,
       detectedCount: this.detectedCount,
       stabilityMs: watcherConfig.stabilityMs,
       concurrency: watcherConfig.concurrency,
@@ -97,6 +109,7 @@ export class WatcherController {
     this.failedCount = 0;
     this.detectedCount = 0;
     this.lastError = undefined;
+    this.mountFailures = [];
     this.startedAt = Date.now();
     this.dryRun = dryRun;
 
@@ -127,6 +140,9 @@ export class WatcherController {
         onError: (error) => this.reportError(error, "sandbox-monitor"),
       });
     } catch (error) {
+      if (error instanceof SourceMountError)
+        this.mountFailures = error.failures.map((failure) => ({ ...failure }));
+      this.lastError = error instanceof Error ? error.message : String(error);
       await this.stop().catch(() => undefined);
       throw error;
     }

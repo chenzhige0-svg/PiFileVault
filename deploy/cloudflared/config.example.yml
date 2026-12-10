@@ -1,0 +1,13 @@
+# Copy to %USERPROFILE%\.cloudflared\config.yml and replace <TUNNEL-UUID>.
+# The real config.yml and the <TUNNEL-UUID>.json credentials file stay outside
+# the repository; only this template is committed.
+tunnel: pifv-review
+credentials-file: C:\Users\lenovo\.cloudflared\<TUNNEL-UUID>.json
+
+ingress:
+  - hostname: pifv.guobinquan.com
+    service: http://127.0.0.1:8080
+    originRequest:
+      connectTimeout: 30s
+  # Everything else is refused rather than forwarded to a default origin.
+  - service: http_status:404

@@ -390,7 +390,6 @@ describe("watcher scheduling", () => {
         stabilityMs: 30,
         pollIntervalMs: 10,
         stabilityTimeoutMs: 2_000,
-        emitInitial: true,
         onEvent: async (event) => {
           processed += 1;
           // Simulate a trailing change arriving while onEvent runs, then moving the file away.

@@ -35,13 +35,31 @@ pnpm cli review rejudge <txIds...>                   # 用当前目录树重判�
 pnpm cli undo --last --reason "misclassified"        # 通过 fs-guard 可逆回滚
 pnpm cli cache audit                                 # 只读 L2 缓存审计
 pnpm cli l2 init-fixtures                            # 在 <sandbox>/_Fixtures 生成零风险演练树
-pnpm cli copilot                                     # 启动受控 L3 pi 交互会话（safe）
+pnpm cli copilot                                     # 启动 L3 pi 交互会话（默认 dev，可 --mode safe/unrestricted）
 pnpm cli copilot --mode dev                          # 仓库内全量可编辑；--dev 是它的别名
 pnpm cli copilot --mode unrestricted                 # 原生工具与 shell 全解锁；vault 写入不进账本、不可 undo
 pnpm cli workflows list                              # 查看个人领域工作流
 pnpm serve                                           # 启动本地回环 HTTP + SSE API
 pnpm openapi:export                                  # 导出 openapi/openapi.json
 ```
+
+### 常驻与开机自启（Windows）
+
+`pnpm daemon install` 注册当前用户的计划任务（登录后延迟 30 秒启动，无需管理员），工作目录固定为仓库根目录，实际执行 `node <repo>\packages\cli\dist\index.js daemon run`（等价 `serve --watch`）。`serve` 不加 `--watch` 仍然只提供 API。
+
+```powershell
+pnpm build
+pnpm daemon install
+pnpm daemon status
+pnpm daemon uninstall
+```
+
+- 日志追加到 `data/logs/daemon.log`，启动时超过 5MB 轮转一次为 `daemon.log.1`。
+- `daemon run` 启动前读取 `data/runtime/daemon.json`，同时校验 PID 与 `/api/v1/health`；已有本仓库 serve/daemon 在跑时直接退出 0。
+- 计划任务只在用户登录后运行；注销/关机期间不会监听。
+- `sources enable|disable|enable-downloads` 写盘后会通知运行中的 daemon 热重载；手动改 YAML 需要 `POST /api/v1/daemon/reload`（带 daemon.json 的 bearer）或重启 daemon。
+- L2 源配置为 `initialScan: new-only`：daemon 离线期间 L2 的新增/变化不会自动补，需要 `pnpm cli scan <dir>` 手动补索引。L1 使用 `catch-up`，会补上离线期间掉进 Downloads 的文件。
+- L1 `move` 会把 Downloads 顶层文件夹作为整目录事务移动，不只是文件；要保留的目录请先移出 Downloads。
 
 ### 模型配置（展演）
 
@@ -82,7 +100,8 @@ pnpm serve
 ### Copilot 会话与命令
 
 - `/clear`（别名 `/new`）新建并切换会话，旧会话文件保留；`/compact`、`/resume`、`/rename`、`/abort`、`/export`、`/status`、`/help` 不经过模型。
-- UI 投影存 `<repo>/data/copilot/sessions/`，pi 模型上下文存 `data/copilot/transcripts/`；`prefs.json` 记录最后一次活动会话。
+- UI 投影存 `<repo>/data/copilot/sessions/`，pi 模型上下文存 `data/copilot/transcripts/`；`prefs.json` 记录最后一次活动会话，并通过 `GET/PUT /api/v1/copilot/state` 暴露。
+- `GET /api/v1/copilot/sessions` 与 `PATCH .../{id}` 返回带 `pinned`、`archived`、`titleSource`、`origin`、`messageCount`、`lastMessagePreview` 的摘要，同时保留完整会话字段。
 - 重启后 `running`/`waiting_approval` 一律恢复为 `aborted` 并写入 `lastError`；空闲 pi handle 按 `updatedAt` LRU 淘汰，最多 3 个。
 - TUI（`pifv copilot`）与 Web 共用同一 transcript 目录；`DELETE` 是软删除，证据保留在 `data/copilot/deleted/`。完整语义见 [Copilot 会话仓库](docs/copilot-sessions.md)。
 
@@ -102,7 +121,7 @@ pnpm serve:e2e
 pnpm serve:e2e --run-id manual-4318 --cors-origin http://127.0.0.1:5281
 ```
 
-Bearer Token 只从 `PIFV_API_TOKEN` 读取；未设置时沿用 `serve` 的随机生成并打印。运行目录、样本和 `run.json` 清单会打印在启动日志中，默认位于系统临时目录的 `pifv-e2e/<run-id>`。
+Bearer Token 按 `--token` > `PIFV_API_TOKEN` > `data/runtime/api-token` 的顺序读取；三者都没有时首次生成并写入该文件（0600），之后重启沿用同一个 Token。当前 Token 同时记录在 `data/runtime/daemon.json`，供运维查看。运行目录、样本和 `run.json` 清单会打印在启动日志中，默认位于系统临时目录的 `pifv-e2e/<run-id>`。
 
 同源反向代理（Vite dev/preview 或部署用 Nginx/Caddy）需要：
 
@@ -135,19 +154,19 @@ pnpm exec tsx --tsconfig tsconfig.base.json packages/cli/src/index.ts scan "$env
 
 配置字段、工具参数与 API 契约不再在文档中重复抄写，统一以源码中的 Schema / TypeBox / Commander / OpenAPI 定义为准：
 
-| 模块                | 真相源路径                               | 职责边界                                                                                    |
-| ------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 核心契约与配置      | `packages/shared/src/schemas.ts`         | 配置、事件、计划、账本、纠偏的 Zod Schema；缓存与 watcher 策略拆至同目录 `*-policy.ts`      |
-| 安全底座与账本      | `packages/fs-guard/src/executor.ts`      | 路径沙盒、防 symlink 逃逸、原子移动/硬链接、`_Trash` 软删除、SQLite 账本与 `undo`           |
-| 监听与 L2 适配器    | `packages/watcher/src/watcher.ts`        | 文件稳定态检测、L1 队列及 `packages/watcher/src/adapters` L2 适配器                         |
-| 分类与治理管道      | `packages/pipeline/src/pipeline.ts`      | Tier-0 去重、Tier-1/1.5 规则、Tier-2 提取路由、目录治理、缓存治理与手动对账                 |
-| 语义路由器          | `packages/pi-bridge/src/router-tools.ts` | `MockRouter`、`PiRuntimeHost`（SDK）与只读探索/提交工具                                     |
-| HTTP/SSE 契约与服务 | `packages/api-contract/src/routes.ts`    | OpenAPI 3.1.0 契约；服务端实现位于 `packages/server/src/app.ts`                             |
-| CLI 入口            | `packages/cli/src/index.ts`              | Commander CLI 与受控 Copilot 启动器（`packages/cli/src/copilot.ts`）                        |
-| L3 pi 扩展          | `extensions/pi-file-tools/index.ts`      | 对接 `.pi/extensions/pifv.ts`；实现与工具注册表位于 `extensions/pi-file-tools/src/index.ts` |
+| 模块                | 真相源路径                               | 职责边界                                                                                        |
+| ------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 核心契约与配置      | `packages/shared/src/schemas.ts`         | 配置、事件、计划、账本、纠偏的 Zod Schema；缓存与 watcher 策略拆至同目录 `*-policy.ts`          |
+| 安全底座与账本      | `packages/fs-guard/src/executor.ts`      | 路径沙盒、防 symlink 逃逸、原子移动/硬链接、`_Trash` 软删除、SQLite 账本与 `undo`               |
+| 监听与 L2 适配器    | `packages/watcher/src/watcher.ts`        | 文件稳定态检测、L1 队列及 `packages/watcher/src/adapters` L2 适配器                             |
+| 分类与治理管道      | `packages/pipeline/src/pipeline.ts`      | Tier-0 去重、Tier-1/1.5 规则、Tier-2 提取路由、目录治理、缓存治理与手动对账                     |
+| 语义路由器          | `packages/pi-bridge/src/router-tools.ts` | `MockRouter`、`PiRuntimeHost`（SDK）与只读探索/提交工具                                         |
+| HTTP/SSE 契约与服务 | `packages/api-contract/src/routes.ts`    | OpenAPI 3.1.0 契约；服务端实现位于 `packages/server/src/app.ts`                                 |
+| CLI 入口            | `packages/cli/src/index.ts`              | Commander CLI 与受控 Copilot 启动器（`packages/cli/src/copilot.ts`）                            |
+| L3 pi 扩展          | `extensions/pi-file-tools/index.ts`      | 对接 `.pi/extensions/pifv.ts`；实现与工具注册表位于 `extensions/pi-file-tools/src/index.ts`     |
 | L4 资料库连接       | `packages/server/src/l4-manager.ts`      | 授权目录扫描、插件热插拔、凭证撤销、命中复查；工具在 `extensions/pi-file-tools/src/l4-tools.ts` |
-| Python 提取侧车     | `workers/extractor/src/extractor/cli.py` | 只读元数据/文本/缩略图/OCR 侧车（不解压归档、不写盘）                                       |
-| 静态门禁与不变量    | `tools/check-invariants.mjs`             | ESLint `pifv/*` 分层与零逃生舱规则、单文件行数棘轮、文档体积守卫与 Ruff 检查                |
+| Python 提取侧车     | `workers/extractor/src/extractor/cli.py` | 只读元数据/文本/缩略图/OCR 侧车（不解压归档、不写盘）                                           |
+| 静态门禁与不变量    | `tools/check-invariants.mjs`             | ESLint `pifv/*` 分层与零逃生舱规则、单文件行数棘轮、文档体积守卫与 Ruff 检查                    |
 
 ## 4. 静态安全与质量红线
 

@@ -10,7 +10,7 @@ export interface CopilotOptions {
   /** One-shot pi print mode prompt; omitted means an interactive session. */
   print?: string;
   approve: boolean;
-  /** Explicit guard mode; when omitted, `dev` selects `dev` and everything else is `safe`. */
+  /** Explicit guard mode; when omitted, defaults to `dev`. */
   mode?: GuardMode;
   /** Legacy alias for `mode: "dev"`; never maps to `unrestricted`. */
   dev?: boolean;
@@ -72,7 +72,7 @@ function quoteWindowsArgument(argument: string): string {
 
 export function buildCopilotLaunch(options: CopilotOptions): CopilotLaunch {
   const { config } = options;
-  const mode = options.mode ?? (options.dev ? "dev" : "safe");
+  const mode = options.mode ?? "dev";
   const extension = path.join(config.repoRoot, "extensions", "pi-file-tools", "index.ts");
   if (!existsSync(extension)) {
     throw new Error(`PiFileVault extension not found: ${extension}. Run pnpm build first.`);

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { CopilotSessionSchema, type CopilotSession } from "@pifv/api-contract";
+import { CopilotSessionSchema, type CopilotSession, type CopilotSessionSummary } from "@pifv/api-contract";
 import { ignoreExpectedError, moveFileAtomic, writeFileAtomic } from "@pifv/shared";
 import { z } from "zod";
 
@@ -202,6 +202,31 @@ export class CopilotSessionStore {
     this.warnings.push(message);
     this.onWarning?.(message);
   }
+}
+
+export const COPILOT_PREVIEW_LIMIT = 160;
+
+/**
+ * The list/patch projection keeps the full session so existing clients can
+ * keep reading `messages`, then overlays repository metadata.
+ */
+export function copilotSessionSummary(
+  session: CopilotSession,
+  meta: CopilotSessionMeta,
+): CopilotSessionSummary {
+  const lastContent = [...session.messages]
+    .reverse()
+    .find((message) => message.content.trim().length > 0)?.content;
+  const preview = lastContent?.replace(/\s+/g, " ").trim().slice(0, COPILOT_PREVIEW_LIMIT);
+  return {
+    ...structuredClone(session),
+    pinned: meta.pinned,
+    archived: meta.archived,
+    titleSource: meta.titleSource,
+    origin: meta.origin,
+    messageCount: session.messages.length,
+    ...(preview ? { lastMessagePreview: preview } : {}),
+  };
 }
 
 export function copilotMetaFromRecord(record: CopilotSessionRecord): CopilotSessionMeta {

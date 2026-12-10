@@ -1,0 +1,20 @@
+{$DEMO_DOMAIN} {
+	handle /api/* {
+		reverse_proxy pifv:4317 {
+			# SSE: never buffer event frames; the backend sends a heartbeat every 15s.
+			flush_interval -1
+			# The API uses this host for its loopback Host check and request metadata.
+			header_up Host 127.0.0.1:4317
+			# Inject the bearer token here; the browser never receives it.
+			header_up Authorization "Bearer {$PIFV_API_TOKEN}"
+		}
+	}
+
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		# Compression is scoped to static assets only; /api must stay unbuffered.
+		encode zstd gzip
+		file_server
+	}
+}

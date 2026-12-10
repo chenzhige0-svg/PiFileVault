@@ -13,6 +13,10 @@ data/*
 .env.*
 !.env.example
 
+# Review deployment artifacts (frontend bundle + Caddy certificate cache)
+deploy/web-dist/
+deploy/runtime/
+
 # pi runtime model catalog cache, written next to config/models.json
 config/models-store.json
 

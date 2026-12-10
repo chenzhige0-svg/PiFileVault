@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   CACHE_SUBTYPES,
   isGuardMode,
+  publishDaemonReload,
   type CacheSubtype,
   type GuardMode,
   type RouterMode,
@@ -28,7 +29,6 @@ import {
 } from "@pifv/shared";
 import { FsGuardError, Ledger, closeWindowsHelper, initSandbox, testFileLocked } from "@pifv/fs-guard";
 import type { RouterStats } from "@pifv/pi-bridge";
-import { createServerHost, DEFAULT_CORS_ORIGINS, startServer } from "@pifv/server";
 import {
   createRuntime,
   scanDirectory,
@@ -54,9 +54,11 @@ import {
 import { Command } from "commander";
 
 import { buildCopilotLaunch, describeCopilotLaunch, runCopilot } from "./copilot.js";
+import { registerDaemonCommands } from "./daemon.js";
 import { registerL2Commands } from "./l2-commands.js";
 import { startMaintenanceLoops } from "./maintenance-loop.js";
 import { registerReviewRejudgeCommand } from "./review-rejudge.js";
+import { runServe } from "./serve.js";
 import { registerWorkflowCommands } from "./workflow-commands.js";
 
 /**
@@ -408,6 +410,12 @@ registerL2Commands(program, {
   routerMode,
   print: output,
 });
+registerDaemonCommands(program, {
+  configFor: (command) => loadConfig(asGlobal(command)),
+  globals: (command) => asGlobal(command),
+  routerMode,
+  collectOption,
+});
 
 program
   .command("init-sandbox")
@@ -531,30 +539,40 @@ program
     }
 
     const abort = new AbortController();
-    const handle = await startWatcher({
-      sources: sources.map((source) => ({ source, adapter: createAdapter(source) })),
-      stabilityMs: config.agent.watcher.stabilityMs,
-      pollIntervalMs: config.agent.watcher.pollIntervalMs,
-      stabilityTimeoutMs: config.agent.watcher.stabilityTimeoutMs,
-      concurrency: config.agent.watcher.concurrency,
-      ...(process.platform === "win32" ? { checkLocked: testFileLocked } : {}),
-      onEvent: async (event) => {
-        const result = await runtime.pipeline.process(event.path, {
-          sourceId: event.sourceId,
-          adapterId: event.adapterId,
-          entryType: event.entryType,
-          ...(event.companionPaths?.length ? { companionPaths: event.companionPaths } : {}),
-          ...(event.sourceContext ? { sourceContext: event.sourceContext } : {}),
-          dryRun: local.dryRun || config.agent.dryRun,
-          signal: abort.signal,
-        });
-        printPipelineResult(result);
-      },
-      onError: (error, context) => {
-        console.error(`[watch] ${context}: ${error.message}`);
-      },
-    });
+    let handle: WatcherHandle;
+    try {
+      handle = await startWatcher({
+        sources: sources.map((source) => ({ source, adapter: createAdapter(source) })),
+        stabilityMs: config.agent.watcher.stabilityMs,
+        pollIntervalMs: config.agent.watcher.pollIntervalMs,
+        stabilityTimeoutMs: config.agent.watcher.stabilityTimeoutMs,
+        concurrency: config.agent.watcher.concurrency,
+        ...(process.platform === "win32" ? { checkLocked: testFileLocked } : {}),
+        onEvent: async (event) => {
+          const result = await runtime.pipeline.process(event.path, {
+            sourceId: event.sourceId,
+            adapterId: event.adapterId,
+            entryType: event.entryType,
+            ...(event.companionPaths?.length ? { companionPaths: event.companionPaths } : {}),
+            ...(event.sourceContext ? { sourceContext: event.sourceContext } : {}),
+            dryRun: local.dryRun || config.agent.dryRun,
+            signal: abort.signal,
+          });
+          printPipelineResult(result);
+        },
+        onError: (error, context) => {
+          console.error(`[watch] ${context}: ${error.message}`);
+        },
+      });
+    } catch (error) {
+      await runtime.close().catch(() => undefined);
+      closeWindowsHelper();
+      throw error;
+    }
     handleRef.current = handle;
+    for (const failure of handle.failedSources) {
+      console.warn(`[watch] ${failure.sourceId} unavailable (${failure.root}): ${failure.message}`);
+    }
 
     const configActivityWatcher = await startActivityWatcher({
       roots: [config.configDir],
@@ -806,13 +824,18 @@ sources
     const options = asGlobal(command);
     const config = await loadConfig(options);
     const updated = await updateSourceConfig(config.configDir, sourceId, { enabled: true });
+    const reload = await publishDaemonReload(config.paths.database, ["sources"], { origin: "cli" });
     const expandedRoot = expandUserPath(updated.source.root);
     output(
-      { file: updated.file, sourceId: updated.source.id, enabled: true, root: expandedRoot },
+      { file: updated.file, sourceId: updated.source.id, enabled: true, root: expandedRoot, reload },
       options.json ?? false,
       () => {
         console.log(`Enabled source ${updated.source.id} -> ${expandedRoot}`);
-        console.log("If `pifv watch` is running, it will reload sources.yaml automatically.");
+        console.log(
+          reload === "http"
+            ? "Running daemon reloaded sources.yaml."
+            : "If `pifv watch` is running, it will reload sources.yaml automatically.",
+        );
       },
     );
   });
@@ -824,12 +847,14 @@ sources
     const options = asGlobal(command);
     const config = await loadConfig(options);
     const updated = await updateSourceConfig(config.configDir, sourceId, { enabled: false });
+    const reload = await publishDaemonReload(config.paths.database, ["sources"], { origin: "cli" });
     const expandedRoot = expandUserPath(updated.source.root);
     output(
-      { file: updated.file, sourceId: updated.source.id, enabled: false, root: expandedRoot },
+      { file: updated.file, sourceId: updated.source.id, enabled: false, root: expandedRoot, reload },
       options.json ?? false,
       () => {
         console.log(`Disabled source ${updated.source.id} (${expandedRoot})`);
+        if (reload === "http") console.log("Running daemon reloaded sources.yaml.");
       },
     );
   });
@@ -852,6 +877,7 @@ sources
     const updated = existing
       ? await updateSourceConfig(config.configDir, "l1-user-downloads", {
           enabled: true,
+          initialScan: "catch-up",
           ...(local.root ? { root: local.root } : {}),
         })
       : await upsertSourceConfig(config.configDir, {
@@ -863,15 +889,21 @@ sources
           strategy: "move",
           role: "asset",
           maxDepth: 0,
+          initialScan: "catch-up",
         });
+    const reload = await publishDaemonReload(config.paths.database, ["sources"], { origin: "cli" });
 
     output(
-      { file: updated.file, sourceId: updated.source.id, enabled: true, root: resolvedRoot },
+      { file: updated.file, sourceId: updated.source.id, enabled: true, root: resolvedRoot, reload },
       options.json ?? false,
       () => {
         console.log(`Enabled l1-user-downloads -> ${resolvedRoot}`);
         console.log("  strategy: move (top-level entries + webpage companion bundles)");
-        console.log("  Run `pifv watch` (or keep running `watch`) to start organizing downloads.");
+        console.log(
+          reload === "http"
+            ? "  Running daemon reloaded sources.yaml; Downloads is now watched."
+            : "  Run `pifv watch` (or keep running `watch`) to start organizing downloads.",
+        );
       },
     );
   });
@@ -1083,7 +1115,7 @@ program
   .description("launch pi in the PiFileVault repo with the L3 extension and skills preloaded")
   .option("--print <prompt>", "run one prompt in pi print mode instead of an interactive session")
   .option("--no-approve", "do not trust project-local .pi resources for this run")
-  .option("--mode <mode>", "guard mode: safe, dev, or unrestricted (default: safe)")
+  .option("--mode <mode>", "guard mode: safe, dev, or unrestricted (default: dev)")
   .option("--dev", "alias for --mode dev", false)
   .option("--native", "keep your own pi extensions, global skills and AGENTS.md loaded", false)
   .option(
@@ -1117,7 +1149,7 @@ program
       if (local.dev && requestedMode !== undefined && requestedMode !== "dev") {
         throw new Error(`--dev conflicts with --mode ${requestedMode}. --dev is an alias for --mode dev.`);
       }
-      const mode: GuardMode = local.dev ? "dev" : (requestedMode ?? "safe");
+      const mode: GuardMode = local.dev ? "dev" : (requestedMode ?? "dev");
 
       const config = await loadConfig(options);
       const launch = buildCopilotLaunch({
@@ -1674,7 +1706,10 @@ program
   .description("start the local HTTP + SSE API for an independent web frontend")
   .option("--host <addr>", "bind address (default loopback)")
   .option("--port <n>", "HTTP port", "4317")
-  .option("--token <secret>", "bearer token (defaults to PIFV_API_TOKEN or a generated token)")
+  .option(
+    "--token <secret>",
+    "bearer token (defaults to PIFV_API_TOKEN, then data/runtime/api-token, then a generated token)",
+  )
   .option("--no-auth", "disable bearer auth for local debugging only")
   .option("--allow-non-loopback", "allow binding and Host headers outside loopback", false)
   .option(
@@ -1701,58 +1736,24 @@ program
     ) => {
       const options = asGlobal(command);
       const config = await loadConfig(options);
-      const token = local.token ?? process.env.PIFV_API_TOKEN;
-      const host = await createServerHost({
+      const router = options.router ? routerMode(options.router, config) : undefined;
+      await runServe({
         config,
-        // Only --router is an explicit override. Without it, reloads follow
-        // the latest agent.router.mode written through PATCH /config.
-        ...(options.router ? { routerMode: routerMode(options.router, config) } : {}),
-        ...(token ? { token } : {}),
-        noAuth: !local.auth,
+        ...(router ? { routerMode: router } : {}),
         overrides: {
           ...(options.root ? { sandboxRoot: options.root } : {}),
           ...(options.db ? { databasePath: options.db } : {}),
-          ...(options.router ? { routerMode: routerMode(options.router, config) } : {}),
+          ...(router ? { routerMode: router } : {}),
         },
-      });
-      const running = await startServer({
-        host,
-        hostname: local.host ?? "127.0.0.1",
-        port: Number.parseInt(local.port, 10),
+        ...(local.host ? { host: local.host } : {}),
+        port: local.port,
+        ...(local.token ? { token: local.token } : {}),
+        noAuth: !local.auth,
         allowNonLoopback: local.allowNonLoopback,
-        ...(local.corsOrigin.length > 0 ? { corsOrigins: local.corsOrigin } : {}),
+        corsOrigins: local.corsOrigin,
+        watch: local.watch,
+        dryRun: local.dryRun,
       });
-
-      const address = `http://${running.hostname}:${running.port}`;
-      console.log(`PiFileVault API: ${address}`);
-      console.log(`OpenAPI:         ${address}/api/v1/openapi.json`);
-      console.log(`Health:          ${address}/api/v1/health`);
-      console.log(
-        `CORS:            ${(local.corsOrigin.length > 0 ? local.corsOrigin : DEFAULT_CORS_ORIGINS).join(", ")}`,
-      );
-      if (!local.auth) {
-        console.log("Auth:            DISABLED (--no-auth)");
-      } else if (token) {
-        console.log("Auth:            bearer token configured");
-      } else {
-        console.log(`Auth:            bearer token ${host.auth.token}`);
-      }
-      if (local.watch) {
-        const status = await host.watcher.start({ dryRun: local.dryRun });
-        console.log(`Watcher:         on (${status.watchedRoots.join(", ") || "no roots"})`);
-      }
-
-      let closing = false;
-      const shutdown = async (signal: string): Promise<void> => {
-        if (closing) return;
-        closing = true;
-        console.log(`\n[serve] ${signal} received; shutting down`);
-        await new Promise<void>((resolve) => running.server.close(() => resolve()));
-        await host.close();
-        process.exitCode = 0;
-      };
-      process.once("SIGINT", () => void shutdown("SIGINT"));
-      process.once("SIGTERM", () => void shutdown("SIGTERM"));
     },
   );
 

@@ -305,9 +305,10 @@ export class ServerHost {
 
   static async create(options: ServerHostOptions): Promise<ServerHost> {
     const events = new EventBus();
-    const auth = new AuthService({
+    const auth = await AuthService.create({
       ...(options.token ? { token: options.token } : {}),
       required: !options.noAuth,
+      databasePath: options.config.paths.database,
     });
     const runtimeFactory = options.runtimeFactory ?? createRuntime;
     const runtime = await runtimeFactory(options.config, {

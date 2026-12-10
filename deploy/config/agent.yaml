@@ -1,0 +1,88 @@
+# PiFileVault review-demo configuration.
+# Container-absolute paths only: the compose project mounts the named volume at /data.
+# Do not copy this file to config/agent.yaml; the local development defaults stay untouched.
+
+sandbox:
+  root: /data/sandbox
+  allowedRoots:
+    - /data/sandbox
+  workspaceDir: Workspace
+  reviewDir: _Review
+  trashDir: _Trash
+
+dryRun: false
+
+# 0.86 keeps the offline router's clear PDF/image/keyword hits automatic while a
+# 0.82-0.84 text or spreadsheet entry is parked in _Review for the reviewer.
+confidenceThreshold: 0.86
+
+directoryGovernance:
+  enabled: true
+  maxDepth: 3
+  newDirConfidenceThreshold: 0.8
+  requireConfirmationForNewDirs: false
+  topLevelAllowlist:
+    - Documents
+    - Media
+    - Archives
+    - Software
+    - Design
+    - Code
+    - Finance
+    - Career
+    - Personal
+
+watcher:
+  stabilityMs: 1500
+  pollIntervalMs: 250
+  stabilityTimeoutMs: 60000
+  concurrency: 2
+  ignoreExtensions:
+    - .crdownload
+    - .part
+    - .tmp
+    - .download
+    - .partial
+
+database:
+  path: /data/ledger.db
+  driver: auto
+
+# The demo image ships no Python runtime. The directory is kept so a later
+# deployment can enable extraction without changing the config schema.
+extraction:
+  enabled: false
+  command: uv
+  pythonCommand: python
+  projectDir: /app/workers/extractor
+  timeoutMs: 5000
+  maxPreviewChars: 2000
+
+# Offline deterministic routing: no model credentials and no network calls.
+router:
+  mode: mock
+  pi:
+    command: pi
+    args: []
+    timeoutMs: 60000
+
+learning:
+  enabled: true
+  feedbackRecallLimit: 5
+  promotionThreshold: 2
+
+cacheGovernance:
+  enabled: true
+  coldAfterDays: 30
+  hotWindowDays: 7
+  observationDays: 7
+  bloatThresholdBytes: 536870912
+  maxScanFiles: 250000
+  maxStageFiles: 5000
+  stagingSubtypes:
+    - thumbnails
+    - avatars
+    - media-cache
+    - update-leftovers
+    - logs
+  observationDir: cache-observation

@@ -14,12 +14,16 @@ export async function writeFileAtomic(
   file: string,
   content: string,
   verify?: (readBack: string) => void,
-  options: { exclusive?: boolean } = {},
+  options: { exclusive?: boolean; mode?: number } = {},
 ): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, content, { encoding: "utf8", flag: "wx" });
+    await writeFile(temporary, content, {
+      encoding: "utf8",
+      flag: "wx",
+      ...(options.mode !== undefined ? { mode: options.mode } : {}),
+    });
     const readBack = await readFile(temporary, "utf8");
     if (readBack !== content) {
       throw new Error(`Atomic write verification failed: content mismatch after write (${file})`);

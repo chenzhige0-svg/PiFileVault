@@ -11,6 +11,7 @@ export function sourceWatchSignature(source: SourcePolicy): string {
     root: path.resolve(source.root),
     kind: source.kind,
     adapter: source.adapter,
+    initialScan: source.initialScan,
     customAdapter: source.customAdapter,
     role: source.role,
     strategy: source.strategy,

@@ -1,0 +1,63 @@
+# Standalone stack for the cloudflared path (no public IPv4, no ACME).
+#
+#   docker compose -f docker-compose.tunnel.yml up -d
+#
+# Same project name as docker-compose.yml, so the pifv-data volume and the
+# seeded demo baseline carry over. Differences from the default stack:
+#   - Caddy listens on :8080 and is published to 127.0.0.1 only;
+#   - no 80/443 publish, so no certificate issuance and no host port conflict.
+name: pifv-demo
+
+services:
+  pifv:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: pifv-demo:local
+    env_file: .env
+    expose:
+      - "4317"
+    volumes:
+      - pifv-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          fetch("http://127.0.0.1:4317/api/v1/health")
+            .then(async (response) => {
+              const body = await response.json();
+              process.exit(response.ok && body.data?.status === "ok" ? 0 : 1);
+            })
+            .catch(() => process.exit(1));
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - demo
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      pifv:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      PIFV_API_TOKEN: ${PIFV_API_TOKEN:?PIFV_API_TOKEN must be set in deploy/.env}
+    volumes:
+      - ./Caddyfile.tunnel:/etc/caddy/Caddyfile:ro
+      - ./web-dist:/srv/web:ro
+    restart: unless-stopped
+    networks:
+      - demo
+
+volumes:
+  pifv-data:
+
+networks:
+  demo:
+    driver: bridge

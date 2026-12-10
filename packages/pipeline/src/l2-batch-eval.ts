@@ -146,6 +146,7 @@ async function evaluateOneProfile(
       role: definition.role,
       maxDepth: definition.maxDepth,
       enabled: true,
+      initialScan: "catch-up",
       ignoreExtensions: [],
       ignoreNamePatterns: [],
       hardlinkFallback: "fail",

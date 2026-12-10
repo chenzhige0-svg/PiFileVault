@@ -162,6 +162,12 @@ export const StreamTicketResponseSchema = z.object({
   expiresInSeconds: z.number().int().positive(),
 });
 
+export const WatcherFailedSourceSchema = z.object({
+  sourceId: z.string().min(1),
+  root: z.string().min(1),
+  message: z.string().min(1),
+});
+
 export const WatcherStatusSchema = z.object({
   running: z.boolean(),
   startedAt: z.number().int().min(0).optional(),
@@ -172,6 +178,7 @@ export const WatcherStatusSchema = z.object({
   lastEventAt: z.number().int().min(0).optional(),
   lastError: z.string().optional(),
   sourceIds: z.array(z.string()).optional(),
+  failedSources: z.array(WatcherFailedSourceSchema).optional(),
   detectedCount: z.number().int().min(0).optional(),
   stabilityMs: z.number().int().min(0).optional(),
   concurrency: z.number().int().min(1).max(8).optional(),
@@ -733,6 +740,7 @@ export const UpdateSourceRequestSchema = z
     root: z.string().min(1).optional(),
     strategy: SourceStrategySchema.optional(),
     enabled: z.boolean().optional(),
+    initialScan: z.enum(["catch-up", "new-only"]).optional(),
     role: SourceRoleSchema.optional(),
     lifecycle: SourceLifecyclePolicySchema.optional(),
     cacheGovernance: SourceCacheGovernanceSchema.optional(),

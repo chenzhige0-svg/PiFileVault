@@ -65,6 +65,7 @@ function profileAdapter(profile: L2BatchProfile, root: string, config?: LoadedCo
     role: definition.role,
     maxDepth: definition.maxDepth,
     enabled: true,
+    initialScan: "catch-up",
     ignoreExtensions: [],
     ignoreNamePatterns: [],
     hardlinkFallback: "fail",

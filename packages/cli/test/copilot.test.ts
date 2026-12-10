@@ -11,12 +11,12 @@ import { buildCopilotLaunch, describeCopilotLaunch } from "../src/copilot.js";
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 
 describe("copilot launch", () => {
-  it("mounts the pinned pi CLI, the extension, skills directory, and safe guard env", async () => {
+  it("mounts the pinned pi CLI, the extension, skills directory, and dev guard env", async () => {
     const config = await loadProjectConfig({ configDir: path.join(repoRoot, "config") });
     const launch = buildCopilotLaunch({ config, approve: true });
 
     expect(launch.cwd).toBe(config.repoRoot);
-    expect(launch.mode).toBe("safe");
+    expect(launch.mode).toBe("dev");
     expect(launch.args).toContain("--no-extensions");
     expect(launch.args).toContain("-e");
     expect(launch.args.join(" ")).toContain(path.join("extensions", "pi-file-tools", "index.ts"));
@@ -29,7 +29,7 @@ describe("copilot launch", () => {
     expect(launch.env.PIFV_SANDBOX_ROOT).toBe(config.agent.sandbox.root);
     expect(launch.env.PIFV_DB_PATH).toBe(config.paths.database);
     expect(launch.env.PIFV_COPILOT).toBe("1");
-    expect(launch.env.PIFV_GUARD_MODE).toBe("safe");
+    expect(launch.env.PIFV_GUARD_MODE).toBe("dev");
     expect(launch.env.PIFV_GUARD_STRICT).toBeUndefined();
     expect(launch.env.PIFV_COPILOT_DEV).toBeUndefined();
   });
@@ -83,9 +83,9 @@ describe("copilot launch", () => {
     expect(summary.env.PIFV_GUARD_MODE).toBe("unrestricted");
     expect(JSON.stringify(summary)).toContain('"mode":"unrestricted"');
 
-    const safeSummary = describeCopilotLaunch(buildCopilotLaunch({ config, approve: true }));
-    expect(safeSummary.mode).toBe("safe");
-    expect(safeSummary.env.PIFV_GUARD_MODE).toBe("safe");
+    const defaultSummary = describeCopilotLaunch(buildCopilotLaunch({ config, approve: true }));
+    expect(defaultSummary.mode).toBe("dev");
+    expect(defaultSummary.env.PIFV_GUARD_MODE).toBe("dev");
   });
 
   it("forwards print mode, unknown pi args and extra skills", async () => {

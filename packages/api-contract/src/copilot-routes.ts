@@ -10,6 +10,7 @@ import {
   CopilotMessageResponseSchema,
   CopilotSessionPatchSchema,
   CopilotSessionSchema,
+  CopilotSessionSummarySchema,
   CopilotSessionsQuerySchema,
   CopilotSessionsResponseSchema,
   CopilotStateRequestSchema,
@@ -97,7 +98,7 @@ export const COPILOT_ROUTES = [
     auth: "bearer",
     params: CopilotSessionIdParamsSchema,
     body: CopilotSessionPatchSchema,
-    response: CopilotSessionSchema,
+    response: CopilotSessionSummarySchema,
   },
   {
     method: "GET",

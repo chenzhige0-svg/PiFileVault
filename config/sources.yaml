@@ -13,6 +13,7 @@ sources:
     strategy: move
     role: asset
     maxDepth: 0
+    initialScan: catch-up
     ignoreExtensions:
       - .crdownload
       - .part
@@ -40,12 +41,13 @@ sources:
       - ^desktop\\.ini$
   - id: l1-user-downloads
     kind: l1
-    enabled: false
+    enabled: true
     adapter: generic-download
     root: ~/Downloads
     strategy: move
     role: asset
     maxDepth: 0
+    initialScan: catch-up
     ignoreExtensions:
       - .crdownload
       - .part
@@ -115,9 +117,10 @@ sources:
     enabled: true
     adapter: knowledge-vault
     software: Obsidian
-    root: "%PIFV_OBSIDIAN_VAULT%"
+    root: C:\Users\lenovo\Desktop\pocast
     includeExtensions:
       - .md
+    initialScan: new-only
   - id: l2-app-export
     kind: l2
     enabled: false
@@ -163,56 +166,65 @@ sources:
     maxDepth: 8
   - id: l2-wechat-local
     kind: l2
-    enabled: false
+    enabled: true
     adapter: wechat
     software: WeChat
     role: mixed
-    root: "%PIFV_WECHAT_ROOT%"
+    root: C:\Users\lenovo\Documents\xwechat_files
     strategy: copy
     maxDepth: 6
+    maxSizeBytes: 52428800
+    initialScan: new-only
   - id: l2-wps
     kind: l2
-    enabled: false
+    enabled: true
     adapter: wps
     software: WPS Office
-    root: "%PIFV_WPS_ROOT%"
+    root: C:\Users\lenovo\AppData\Roaming\kingsoft\office6\backup
+    maxSizeBytes: 31457280
+    initialScan: new-only
   - id: l2-readest
     kind: l2
-    enabled: false
+    enabled: true
     adapter: readest
     software: Readest
     role: asset
-    root: "%PIFV_READEST_ROOT%"
+    root: C:\Users\lenovo\AppData\Roaming\com.bilingify.readest\Readest
     strategy: index-only
     maxDepth: 6
+    initialScan: new-only
   - id: l2-screenshots
     kind: l2
-    enabled: false
+    enabled: true
     adapter: app-export
     software: Windows Screenshots
     role: asset
-    root: "%PIFV_SCREENSHOTS_ROOT%"
+    root: C:\Users\lenovo\Pictures\Screenshots
     strategy: copy
     maxDepth: 4
+    initialScan: new-only
   - id: l2-media-downloads
     kind: l2
-    enabled: false
+    enabled: true
     adapter: media-downloader
     software: Media Downloader
-    root: "%PIFV_MEDIA_DOWNLOAD_ROOT%"
+    root: D:\视频下载
+    initialScan: new-only
   - id: l2-browser-cache
     kind: l2
-    enabled: false
+    enabled: true
     adapter: cache-store
     role: cache
-    root: "%PIFV_BROWSER_CACHE_ROOT%"
+    root: C:\Users\lenovo\AppData\Local\Microsoft\Edge\User Data\Default\Cache
     strategy: index-only
+    initialScan: new-only
   - id: l2-onedrive
     kind: l2
-    enabled: false
+    enabled: true
     adapter: cloud-drive
     software: OneDrive
-    root: "%PIFV_ONEDRIVE_ROOT%"
+    root: C:\Users\lenovo\OneDrive
+    initialScan: new-only
   - id: l2-pictures-ppt
     kind: l2
     adapter: declarative
@@ -223,6 +235,7 @@ sources:
     hardlinkFallback: fail
     software: Pictures PPT
     maxDepth: 3
+    initialScan: new-only
     ignoreExtensions:
       - .sqlite
       - .sqlite3

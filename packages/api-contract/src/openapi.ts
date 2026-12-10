@@ -14,6 +14,7 @@ import {
   CopilotCommandResponseSchema,
   CopilotCommandsResponseSchema,
   CopilotSessionPatchSchema,
+  CopilotSessionSummarySchema,
   CopilotSessionsResponseSchema,
   CopilotStateSchema,
   L3CommandResultSchema,
@@ -108,6 +109,7 @@ const NAMED_COMPONENT_SCHEMAS: Record<string, z.ZodTypeAny> = {
   CopilotApprovalRequest: CopilotApprovalRequestSchema,
   CopilotMessage: CopilotMessageSchema,
   CopilotSession: CopilotSessionSchema,
+  CopilotSessionSummary: CopilotSessionSummarySchema,
   CopilotCommandDescriptor: CopilotCommandDescriptorSchema,
   CopilotCommandResult: L3CommandResultSchema,
   CopilotCommandResponse: CopilotCommandResponseSchema,
@@ -378,7 +380,8 @@ export function buildOpenApiDocument(options: { serverUrl?: string } = {}): Open
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          description: "Bearer token printed at startup or configured via PIFV_API_TOKEN / --token.",
+          description:
+            "Bearer token from --token, PIFV_API_TOKEN, data/runtime/api-token, or generated at startup.",
         },
         streamTicket: {
           type: "apiKey",

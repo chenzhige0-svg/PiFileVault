@@ -69,6 +69,7 @@ export async function createTestEnvironment(
     ignoreExtensions: [],
     ignoreNamePatterns: [],
     ...(options.source ?? {}),
+    initialScan: options.source?.initialScan ?? "catch-up",
   };
 
   const config: LoadedConfig = {
